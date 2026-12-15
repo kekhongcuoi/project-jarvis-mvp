@@ -1,0 +1,139 @@
+import http.client
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from jarvis import llm
+from jarvis.desktop import DesktopCore, DesktopServer
+from jarvis.voice import Transcriber, VoiceError
+
+
+class DesktopTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"JARVIS_TOOLS_ENABLED": "true"}))
+        self.core = DesktopCore(self.directory)
+        self.token = "nonsecret-local-test-session-token"
+        self.server = DesktopServer(self.core, self.token)
+        self.addCleanup(self.server.server_close)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02})
+        self.thread.start()
+        self.addCleanup(self.thread.join, 2)
+        self.addCleanup(self.server.shutdown)
+
+    def call(self, path, body=None, *, token=True, origin=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=4)
+        self.addCleanup(connection.close)
+        headers = {}
+        if token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        if origin:
+            headers["Origin"] = origin
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        connection.request("GET" if body is None else "POST", path,
+                           None if body is None else json.dumps(body), headers)
+        response = connection.getresponse()
+        return response.status, json.load(response)
+
+    def test_requires_session_token_and_rejects_browser_origins(self):
+        self.assertEqual(self.server.server_address[0], "127.0.0.1")
+        self.assertEqual(self.call("/health", token=False)[0], 401)
+        self.assertEqual(self.call("/health", origin="https://example.com")[0], 401)
+        self.assertEqual(self.call("/health"), (
+            200, {"ok": True, "data": {"api_version": 1, "backend": "ready", "tools_enabled": True}},
+        ))
+
+    def test_settings_persist_and_use_specific_local_provider(self):
+        self.assertEqual(self.call("/settings", {"endpoint": "http://example.com"})[0], 400)
+        self.assertEqual(self.call("/settings", {"avatar": []})[0], 400)
+        self.assertEqual(self.call("/settings", {
+            "endpoint": "http://127.0.0.1:11436", "model": "example", "presence": "tray", "avatar": "2d",
+        })[0], 200)
+        settings = DesktopCore(self.directory).settings()
+        self.assertEqual(settings["presence"], "tray")
+        self.assertEqual(settings["avatar"], "2d")
+        with patch("jarvis.desktop.llm.check_model", side_effect=lambda: self.assertEqual(
+            llm.active_settings(), ("http://127.0.0.1:11436", "example")
+        )):
+            self.assertEqual(self.call("/ollama")[1]["data"]["state"], "ready")
+
+    def test_chat_only_exposes_text_and_persists_successful_turn(self):
+        with patch("jarvis.assistant.chat", return_value="response") as model:
+            self.assertEqual(self.call("/chat", {"text": "open notepad"})[1]["data"], {"answer": "response"})
+            self.assertEqual(model.call_args.args[0][-1]["content"], "open notepad")
+        with patch("jarvis.assistant.chat", side_effect=llm.OllamaError(
+            llm.OllamaErrorCode.UNREACHABLE, "offline",
+        )):
+            self.assertEqual(self.call("/chat", {"text": "Failed turn"})[0], 502)
+        self.assertEqual(DesktopCore(self.directory).history(), [
+            {"role": "user", "content": "open notepad"}, {"role": "assistant", "content": "response"},
+        ])
+        self.assertEqual(self.call("/chat", {"text": "a" * 100_000})[0], 413)
+
+    def test_tools_registry_and_chat_only_mode(self):
+        self.assertEqual(self.call("/tools", {"name": "unknown"})[0], 404)
+        self.assertIn("CPU", self.call("/tools", {"name": "system_info"})[1]["data"]["result"])
+        with patch.dict(os.environ, {"JARVIS_TOOLS_ENABLED": "false"}):
+            self.assertEqual(self.call("/tools", {"name": "system_info"})[0], 403)
+            self.assertEqual(self.call("/memories", {"content": "Disabled"})[0], 403)
+            self.assertEqual(self.call("/tasks", {"name": "diagnostics"})[0], 403)
+
+    def test_memory_approval_is_explicit_one_time_and_expires(self):
+        identifier = self.call("/memories", {"content": "Nhớ Po"})[1]["data"]["id"]
+        approval = self.call("/approvals/memory", {"id": identifier})[1]["data"]
+        self.assertEqual(approval["content"], "Nhớ Po")
+        denied = {"token": approval["token"], "approved": False}
+        self.assertEqual(self.call("/approvals/respond", denied)[1]["data"], {"deleted": False})
+        self.assertEqual(self.call("/approvals/respond", denied | {"approved": True})[0], 409)
+
+        with patch("jarvis.desktop.time.monotonic", return_value=200):
+            approval = self.call("/approvals/memory", {"id": identifier})[1]["data"]
+        with patch("jarvis.desktop.time.monotonic", return_value=261):
+            self.assertEqual(self.call("/approvals/respond", {"token": approval["token"], "approved": True})[0], 409)
+        self.assertEqual(len(self.call("/memories")[1]["data"]), 1)
+        approval = self.call("/approvals/memory", {"id": identifier})[1]["data"]
+        result = self.call("/approvals/respond", {"token": approval["token"], "approved": True})
+        self.assertEqual(result[1]["data"], {"deleted": True})
+        self.assertEqual(self.call("/memories")[1]["data"], [])
+
+    def test_read_only_workflow_supports_history_and_cancellation(self):
+        started, release = threading.Event(), threading.Event()
+
+        def system():
+            started.set()
+            if not release.wait(3):
+                raise OSError("test timed out")
+            return "system"
+
+        with patch("jarvis.desktop.system_info", side_effect=system):
+            identifier = self.call("/tasks", {"name": "diagnostics"})[1]["data"]["id"]
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertEqual(self.call("/tasks", {"name": "diagnostics"})[0], 409)
+                self.assertEqual(self.call("/tasks/cancel", {"id": identifier})[0], 200)
+            finally:
+                release.set()
+            for _ in range(50):
+                state = self.call("/tasks")[1]["data"][0]
+                if state["status"] != "running":
+                    break
+                time.sleep(0.02)
+        self.assertEqual(state["status"], "cancelled")
+        self.assertEqual(state["results"], [{"name": "system_info", "result": "system"}])
+        self.assertEqual(DesktopCore(self.directory).task_history()[0]["status"], "cancelled")
+
+    def test_voice_refuses_unsupported_input_without_loading_a_model(self):
+        self.assertEqual(self.call("/voice/transcribe", {"audio": "aGVsbG8="})[0], 422)
+        with self.assertRaises(VoiceError):
+            Transcriber().transcribe("not base64")
+        self.assertIsNone(self.core.transcriber.model)
+
+
+if __name__ == "__main__":
+    unittest.main()
