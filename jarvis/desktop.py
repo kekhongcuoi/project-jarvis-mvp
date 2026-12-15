@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from contextlib import closing
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -23,6 +24,7 @@ MAX_BODY = 96 * 1024
 MAX_VOICE_BODY = 2_050_000
 MODES = {"hybrid", "tray", "overlay"}
 AVATARS = {"none", "2d", "3d"}
+WORKFLOW_TOOLS = ("system_info", "ollama_status", "memory_count")
 
 
 class ApiError(Exception):
@@ -51,8 +53,11 @@ class DesktopCore:
         self.assistant = Assistant()
         self.transcriber = Transcriber()
         self.chat_lock = threading.Lock()
+        self.stream_lock = threading.Lock()
+        self.active_stream = None
         self.approval_lock = threading.Lock()
         self.approvals = {}
+        self.workflow_approvals = {}
         self.task_lock = threading.Lock()
         self.active_task = None
         with closing(self.connect()) as db, db:
@@ -107,6 +112,51 @@ class DesktopCore:
         finally:
             self.chat_lock.release()
 
+    def streaming_chat(self, body, send):
+        exact_fields(body, {"id", "text"})
+        identifier = text_field(body, "id", 64)
+        prompt = text_field(body, "text", MAX_CHAT_CHARS)
+        if not self.chat_lock.acquire(blocking=False):
+            raise ApiError(409, "busy", "A chat request is already running.")
+        stop = threading.Event()
+        with self.stream_lock:
+            self.active_stream = (identifier, stop)
+        try:
+            send("accepted", {})
+            history = [*self.history(HISTORY_LIMIT // 2 - 1), {"role": "user", "content": prompt}]
+            deltas = []
+            with self.provider():
+                for delta in llm.stream_chat(history, stop.is_set):
+                    if stop.is_set():
+                        break
+                    deltas.append(delta)
+                    send("delta", {"text": delta})
+            with self.stream_lock:
+                if not stop.is_set():
+                    answer = "".join(deltas).strip()
+                    if not answer:
+                        raise ApiError(502, "empty_response", "Ollama returned an empty reply.")
+                    with closing(self.connect()) as db, db:
+                        db.execute("INSERT INTO turns(user, assistant) VALUES (?, ?)", (prompt, answer))
+                    self.active_stream = None
+            if stop.is_set():
+                send("cancelled", {})
+            else:
+                send("completed", {"answer": answer})
+        finally:
+            with self.stream_lock:
+                self.active_stream = None
+            self.chat_lock.release()
+
+    def cancel_chat(self, body):
+        exact_fields(body, {"id"})
+        identifier = text_field(body, "id", 64)
+        with self.stream_lock:
+            if not self.active_stream or self.active_stream[0] != identifier:
+                raise ApiError(409, "chat_inactive", "This chat request is no longer running.")
+            self.active_stream[1].set()
+        return {"cancellation_requested": True}
+
     def settings(self):
         result = {"presence": "hybrid", "avatar": "none", "endpoint": llm.OLLAMA_URL, "model": llm.MODEL}
         with closing(self.connect()) as db:
@@ -156,13 +206,20 @@ class DesktopCore:
         self.require_tools()
         exact_fields(body, {"name"})
         name = text_field(body, "name", 40)
-        registry = {"system_info": system_info, "ollama_status": self.ollama_status}
+        registry = {
+            "system_info": system_info, "ollama_status": self.ollama_status, "memory_count": self.memory_count,
+        }
         operation = registry.get(name)
         if operation is None:
             raise ApiError(404, "unknown_tool", "Tool is not registered for the desktop.")
         result = operation()
         LOGGER.info("Desktop tool completed: %s", name)
         return {"name": name, "result": result}
+
+    def memory_count(self):
+        with closing(self.connect()) as db:
+            count = db.execute("SELECT COUNT(*) FROM desktop_memories").fetchone()[0]
+        return {"message": f"{count} saved memories."}
 
     def memories(self):
         self.require_tools()
@@ -237,11 +294,70 @@ class DesktopCore:
             ).fetchall()
         return [dict(row, results=json.loads(row["results"])) for row in rows]
 
+    def plan_task(self, body):
+        self.require_tools()
+        exact_fields(body, {"goal"})
+        goal = text_field(body, "goal", 240)
+        prompt = (
+            "Return only a JSON object with one key steps. Its value must be a list of up to three "
+            "distinct read-only operation names. Available names: system_info (system resource overview), "
+            "ollama_status (local Ollama readiness), memory_count (number of saved memories). "
+            "If the request cannot be handled by these operations, return empty steps. "
+            f"User request: {json.dumps(goal, ensure_ascii=False)}"
+        )
+        if not self.chat_lock.acquire(blocking=False):
+            raise ApiError(409, "busy", "Wait for the current chat request.")
+        try:
+            with self.provider():
+                raw_plan = llm.chat([{"role": "user", "content": prompt}])
+        finally:
+            self.chat_lock.release()
+
+        try:
+            plan = json.loads(raw_plan)
+        except (ValueError, RecursionError) as exc:
+            raise ApiError(422, "invalid_plan", "The model could not produce a supported plan.") from exc
+        if not isinstance(plan, dict) or set(plan) != {"steps"} or not isinstance(plan["steps"], list):
+            raise ApiError(422, "invalid_plan", "The model could not produce a supported plan.")
+        steps = plan["steps"]
+        if (not 1 <= len(steps) <= len(WORKFLOW_TOOLS)
+                or any(not isinstance(step, str) or step not in WORKFLOW_TOOLS for step in steps)
+                or len(set(steps)) != len(steps)):
+            raise ApiError(422, "invalid_plan", "The request cannot be handled by the available workflow tools.")
+
+        token = secrets.token_urlsafe(24)
+        now = time.monotonic()
+        with self.approval_lock:
+            self.workflow_approvals = {
+                key: value for key, value in self.workflow_approvals.items() if value[0] > now
+            }
+            if len(self.workflow_approvals) >= 16:
+                raise ApiError(429, "too_many_approvals", "Wait for outstanding workflow approvals to expire.")
+            self.workflow_approvals[token] = (now + 60, tuple(steps))
+        return {"token": token, "steps": steps, "expires_in": 60}
+
+    def confirm_plan(self, body):
+        self.require_tools()
+        exact_fields(body, {"token", "approved"})
+        token = text_field(body, "token", 80)
+        if type(body["approved"]) is not bool:
+            raise ApiError(400, "invalid_input", "Approval must be a boolean.")
+        with self.approval_lock:
+            plan = self.workflow_approvals.pop(token, None)
+        if plan is None or plan[0] <= time.monotonic():
+            raise ApiError(409, "approval_expired", "Create a new workflow plan.")
+        if not body["approved"]:
+            return {"started": False}
+        return self.start_steps(plan[1])
+
     def start_task(self, body):
         self.require_tools()
         exact_fields(body, {"name"})
         if body["name"] != "diagnostics":
             raise ApiError(404, "unknown_workflow", "Choose the diagnostics workflow.")
+        return self.start_steps(("system_info", "ollama_status"))
+
+    def start_steps(self, steps):
         with self.task_lock:
             if self.active_task:
                 raise ApiError(409, "busy", "A workflow is already running.")
@@ -250,10 +366,11 @@ class DesktopCore:
             with closing(self.connect()) as db, db:
                 db.execute("INSERT INTO tasks(id, status, results) VALUES (?, 'running', '[]')", (identifier,))
             self.active_task = (identifier, stop)
-            threading.Thread(target=self.execute_task, args=(identifier, stop), daemon=True).start()
+            threading.Thread(target=self.execute_task, args=(identifier, stop, steps), daemon=True).start()
+        LOGGER.info("Desktop workflow started: id=%s", identifier)
         return {"id": identifier}
 
-    def execute_task(self, identifier, stop):
+    def execute_task(self, identifier, stop, steps):
         results = []
         status = "completed"
 
@@ -265,7 +382,7 @@ class DesktopCore:
                 )
 
         try:
-            for name in ("system_info", "ollama_status"):
+            for name in steps:
                 if stop.is_set():
                     break
                 results.append(self.run_tool({"name": name}))
@@ -328,12 +445,54 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "invalid_json", "Request must be an object.")
         return value
 
+    def authenticate(self):
+        if self.headers.get("Origin") is not None or not secrets.compare_digest(
+            self.headers.get("Authorization", "").encode("utf-8"), self.server.authorization
+        ):
+            raise ApiError(401, "unauthorized", "Desktop session authentication required.")
+
+    def stream_chat(self):
+        started = False
+        sequence = 0
+        identifier = None
+
+        def send(event, data):
+            nonlocal started, sequence
+            if not started:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                started = True
+            sequence += 1
+            payload = {
+                "version": 1, "id": identifier, "sequence": sequence, "event": event,
+                "timestamp": datetime.now(UTC).isoformat(), **data,
+            }
+            self.wfile.write(json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n")
+            self.wfile.flush()
+
+        try:
+            self.authenticate()
+            body = self.read_json()
+            identifier = text_field(body, "id", 64)
+            self.server.core.streaming_chat(body, send)
+        except (ApiError, llm.OllamaError, sqlite3.Error) as exc:
+            code = getattr(exc, "code", "operation_failed")
+            message = str(exc) if isinstance(exc, (ApiError, llm.OllamaError)) else "Local storage unavailable."
+            try:
+                if started:
+                    send("error", {"code": code, "message": message})
+                else:
+                    self.respond(getattr(exc, "status", 502), {"ok": False, "code": code, "message": message})
+            except (ConnectionError, TimeoutError):
+                return
+        except (ConnectionError, TimeoutError):
+            return
+
     def dispatch(self, method):
         try:
-            if self.headers.get("Origin") is not None or not secrets.compare_digest(
-                self.headers.get("Authorization", "").encode("utf-8"), self.server.authorization
-            ):
-                raise ApiError(401, "unauthorized", "Desktop session authentication required.")
+            self.authenticate()
             core = self.server.core
             get = {
                 "/health": lambda: {"backend": "ready", "api_version": 1, "tools_enabled": tools_enabled()},
@@ -345,6 +504,7 @@ class Handler(BaseHTTPRequestHandler):
             }
             post = {
                 "/chat": core.chat,
+                "/chat/cancel": core.cancel_chat,
                 "/settings": core.update_settings,
                 "/tools": core.run_tool,
                 "/memories": core.remember,
@@ -352,6 +512,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/approvals/respond": core.confirm_removal,
                 "/tasks": core.start_task,
                 "/tasks/cancel": core.stop_task,
+                "/tasks/plan": core.plan_task,
+                "/tasks/approve": core.confirm_plan,
                 "/voice/transcribe": core.transcribe,
             }
             operation = (get if method == "GET" else post).get(self.path)
@@ -377,7 +539,10 @@ class Handler(BaseHTTPRequestHandler):
         self.dispatch("GET")
 
     def do_POST(self):
-        self.dispatch("POST")
+        if self.path == "/chat/stream":
+            self.stream_chat()
+        else:
+            self.dispatch("POST")
 
 
 class DesktopServer(ThreadingHTTPServer):
