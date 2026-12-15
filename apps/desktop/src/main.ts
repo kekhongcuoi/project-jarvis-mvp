@@ -6,12 +6,18 @@ interface Message { role: 'user' | 'assistant'; content: string }
 interface Settings { presence: 'hybrid' | 'tray' | 'overlay'; avatar: 'none' | '2d' | '3d'; endpoint: string; model: string }
 interface Health { backend: string; tools_enabled: boolean }
 interface Ollama { state: string; message: string; model: string }
+interface ChatEvent {
+  version: number; id: string; sequence: number;
+  event: 'accepted' | 'delta' | 'completed' | 'cancelled' | 'error';
+  text?: string; answer?: string; message?: string;
+}
+interface NativeChannel<T> { onmessage: (message: T) => void; }
 interface Memory { id: number; content: string }
 interface Task { id: string; status: string; results: Array<{ name: string; result: unknown }> }
 
 declare global {
   interface Window {
-    __TAURI__?: { core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } };
+    __TAURI__?: { core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>; Channel: { new<T>(callback?: (value: T) => void): NativeChannel<T> } } };
   }
 }
 
@@ -52,11 +58,13 @@ const startup = element<HTMLInputElement>('startup');
 const record = element<HTMLButtonElement>('record');
 const cancelVoice = element<HTMLButtonElement>('cancel-voice');
 const stopSpeech = element<HTMLButtonElement>('stop-speech');
+const cancelChat = element<HTMLButtonElement>('cancel-chat');
 const speak = element<HTMLInputElement>('speak');
 
 let modelLoaded: AvatarAdapter | null = null;
 let avatarRequest = 0;
 let pendingChat = false;
+let activeChat: string | null = null;
 let backendReady = false;
 let toolsAvailable = false;
 let poll: number | undefined;
@@ -80,12 +88,13 @@ function viewState(label: string, state: string): void {
   if (modelView.firstElementChild instanceof HTMLElement) modelView.firstElementChild.dataset.state = state;
 }
 
-function message(role: Message['role'], text: string): void {
+function message(role: Message['role'], text: string): HTMLElement {
   const item = document.createElement('div');
   item.className = `message ${role}`;
   item.textContent = text;
   messages.append(item);
   messages.scrollTop = messages.scrollHeight;
+  return item;
 }
 
 function renderHistory(history: Message[]): void {
@@ -135,6 +144,7 @@ async function connect(): Promise<void> {
     }
     element<HTMLButtonElement>('diagnostics').disabled = !toolsAvailable;
     element<HTMLInputElement>('memory').disabled = !toolsAvailable;
+    element<HTMLInputElement>('workflow-goal').disabled = !toolsAvailable;
     if (!isOverlay && toolsAvailable) await Promise.all([loadMemories(), loadTasks()]);
     await refreshOllama();
     feedback.textContent = '';
@@ -179,10 +189,35 @@ async function submitChat(event: SubmitEvent): Promise<void> {
   message('user', text);
   viewState('Đang xử lý', 'thinking');
   try {
-    const reply = await api<{ answer: string }>('/chat', { text });
-    message('assistant', reply.answer);
-    viewState('Sẵn sàng', 'idle');
-    readLocally(reply.answer);
+    const core = window.__TAURI__?.core;
+    if (!core) throw new Error('Mở JARVIS bằng ứng dụng desktop.');
+    const id = crypto.randomUUID();
+    activeChat = id;
+    const output = message('assistant', '');
+    let failure = '';
+    let sequence = 0;
+    const events = new core.Channel<ChatEvent>(event => {
+      if (event.version !== 1 || event.id !== id || event.sequence <= sequence) return;
+      sequence = event.sequence;
+      if (event.event === 'accepted') {
+        cancelChat.hidden = false;
+        cancelChat.disabled = false;
+      } else if (event.event === 'delta') {
+        output.textContent += event.text ?? '';
+        messages.scrollTop = messages.scrollHeight;
+      } else if (event.event === 'completed') {
+        output.textContent = event.answer ?? '';
+        viewState('Sẵn sàng', 'idle');
+        if (event.answer) readLocally(event.answer);
+      } else if (event.event === 'cancelled') {
+        viewState('Đã hủy', 'idle');
+        void api<Message[]>('/history').then(renderHistory).catch(report);
+      } else if (event.event === 'error') {
+        failure = event.message ?? 'Ollama không thể hoàn tất câu trả lời.';
+      }
+    });
+    await native('stream_chat', { id, text, events });
+    if (failure) throw new Error(failure);
   } catch (error) {
     report(error);
     prompt.value = text;
@@ -190,6 +225,8 @@ async function submitChat(event: SubmitEvent): Promise<void> {
     viewState(backendReady ? 'Yêu cầu lỗi' : 'Backend ngoại tuyến', 'error');
   } finally {
     pendingChat = false;
+    activeChat = null;
+    cancelChat.hidden = true;
     send.disabled = !backendReady;
     prompt.focus();
   }
@@ -351,6 +388,13 @@ prompt.addEventListener('keydown', event => {
     element<HTMLFormElement>('chat-form').requestSubmit();
   }
 });
+cancelChat.onclick = () => {
+  if (!activeChat) return;
+  cancelChat.disabled = true;
+  void api('/chat/cancel', { id: activeChat }).then(() => {
+    if (pendingChat) viewState('Đang dừng', 'idle');
+  }).catch(report);
+};
 element('reconnect').onclick = () => void connect();
 element('overlay').onclick = () => void native('set_overlay', { visible: true }).catch(report);
 element('open-main').onclick = () => void native('open_main').catch(report);
@@ -411,6 +455,32 @@ element('memory-form').addEventListener('submit', event => {
   void api('/memories', { content: input.value }).then(() => { input.value = ''; return loadMemories(); }).catch(report);
 });
 element('diagnostics').onclick = () => { void api('/tasks', { name: 'diagnostics' }).then(loadTasks).catch(report); };
+element('workflow-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const goal = element<HTMLInputElement>('workflow-goal');
+  const button = element<HTMLFormElement>('workflow-form').querySelector('button');
+  if (!goal.value.trim() || !button || button.disabled || !toolsAvailable) return;
+  button.disabled = true;
+  void api<{ token: string; steps: string[] }>('/tasks/plan', { goal: goal.value }).then(async plan => {
+    const dialog = element<HTMLDialogElement>('workflow-approval');
+    const steps = element('workflow-steps');
+    const labels: Record<string, string> = {
+      system_info: 'Đọc thông tin hệ thống',
+      ollama_status: 'Kiểm tra model và kết nối Ollama',
+      memory_count: 'Đếm các ghi nhớ đã lưu',
+    };
+    steps.replaceChildren(...plan.steps.map(step => {
+      const item = document.createElement('li');
+      item.textContent = labels[step] ?? step;
+      return item;
+    }));
+    dialog.returnValue = 'cancel';
+    dialog.showModal();
+    await new Promise<void>(resolve => dialog.addEventListener('close', () => resolve(), { once: true }));
+    await api('/tasks/approve', { token: plan.token, approved: dialog.returnValue === 'approve' });
+    await loadTasks();
+  }).catch(report).finally(() => { button.disabled = false; });
+});
 record.onclick = () => void startCapture().catch(report);
 cancelVoice.onclick = () => { voiceGeneration++; releaseCapture(); viewState('Đã hủy', 'idle'); };
 stopSpeech.onclick = () => { window.speechSynthesis?.cancel(); stopSpeech.hidden = true; };
