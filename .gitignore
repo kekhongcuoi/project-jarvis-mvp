@@ -7,3 +7,12 @@ data/
 !.env.example
 *.sqlite3
 *.sqlite3-*
+node_modules/
+apps/desktop/dist/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/icons/icon.ico
+apps/desktop/src-tauri/resources/
+apps/desktop/src-tauri/tauri.package.json
+.packaging/
+apps/desktop/src-tauri/icons/icon.png
