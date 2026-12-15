@@ -1,6 +1,8 @@
 import http.client
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -76,6 +78,48 @@ class DesktopTests(unittest.TestCase):
         ])
         self.assertEqual(self.call("/chat", {"text": "a" * 100_000})[0], 413)
 
+    def open_stream(self, identifier):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=4)
+        self.addCleanup(connection.close)
+        connection.request("POST", "/chat/stream", json.dumps({"id": identifier, "text": "Xin chào"}), {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.token}",
+        })
+        response = connection.getresponse()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.headers["Content-Type"], "application/x-ndjson")
+        return response
+
+    def test_chat_stream_delivers_ordered_events_and_persists_completion(self):
+        with patch("jarvis.desktop.llm.stream_chat", return_value=iter(("Xin ", "chào"))):
+            response = self.open_stream("test-stream")
+            events = list(map(json.loads, response))
+        self.assertEqual([event["event"] for event in events], ["accepted", "delta", "delta", "completed"])
+        self.assertEqual([event["sequence"] for event in events], [1, 2, 3, 4])
+        self.assertEqual(events[-1]["answer"], "Xin chào")
+        self.assertEqual(self.core.history()[-1]["content"], "Xin chào")
+
+    def test_cancel_chat_prevents_partial_turn_from_being_persisted(self):
+        release = threading.Event()
+
+        def stream(_history, stopped):
+            yield "partial"
+            if not release.wait(3):
+                raise AssertionError("test timed out")
+            if not stopped():
+                yield "discard"
+
+        with patch("jarvis.desktop.llm.stream_chat", side_effect=stream):
+            response = self.open_stream("test-held-stream")
+            try:
+                self.assertEqual(json.loads(response.readline())["event"], "accepted")
+                self.assertEqual(json.loads(response.readline())["event"], "delta")
+                self.assertEqual(self.call("/chat/cancel", {"id": "test-held-stream"})[0], 200)
+            finally:
+                release.set()
+            self.assertEqual(json.loads(response.readline())["event"], "cancelled")
+        self.assertEqual(self.core.history(), [])
+
     def test_tools_registry_and_chat_only_mode(self):
         self.assertEqual(self.call("/tools", {"name": "unknown"})[0], 404)
         self.assertIn("CPU", self.call("/tools", {"name": "system_info"})[1]["data"]["result"])
@@ -128,11 +172,69 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(state["results"], [{"name": "system_info", "result": "system"}])
         self.assertEqual(DesktopCore(self.directory).task_history()[0]["status"], "cancelled")
 
+    def test_model_workflow_requires_approval_and_rejects_unknown_steps(self):
+        with patch("jarvis.desktop.llm.chat", return_value='{"steps":["unknown"]}'):
+            self.assertEqual(self.call("/tasks/plan", {"goal": "Check the system"})[0], 422)
+        with patch("jarvis.desktop.llm.chat", return_value='{"steps":["memory_count"]}'):
+            rejected = self.call("/tasks/plan", {"goal": "Count memories"})[1]["data"]
+            self.assertEqual(self.call("/tasks")[1]["data"], [])
+            self.assertEqual(self.call("/tasks/approve", {
+                "token": rejected["token"], "approved": False,
+            })[1]["data"], {"started": False})
+            self.assertEqual(self.call("/tasks/approve", {
+                "token": rejected["token"], "approved": True,
+            })[0], 409)
+            confirmed = self.call("/tasks/plan", {"goal": "Count memories"})[1]["data"]
+            self.assertEqual(self.call("/tasks/approve", {
+                "token": confirmed["token"], "approved": True,
+            })[0], 200)
+        for _ in range(50):
+            history = self.call("/tasks")[1]["data"]
+            if history[0]["status"] != "running":
+                break
+            time.sleep(0.02)
+        self.assertEqual(history[0]["status"], "completed")
+        self.assertEqual(history[0]["results"], [
+            {"name": "memory_count", "result": {"message": "0 saved memories."}},
+        ])
+
     def test_voice_refuses_unsupported_input_without_loading_a_model(self):
         self.assertEqual(self.call("/voice/transcribe", {"audio": "aGVsbG8="})[0], 422)
         with self.assertRaises(VoiceError):
             Transcriber().transcribe("not base64")
         self.assertIsNone(self.core.transcriber.model)
+
+
+class BackendProcessTests(unittest.TestCase):
+    def test_launch_handshake_and_authenticated_health(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        token = "nonsecret-process-smoke-session-token"
+        executable = os.environ.get("JARVIS_TEST_PACKAGED_BACKEND")
+        command = [executable] if executable else [sys.executable, "-m", "jarvis.desktop"]
+        env = dict(os.environ, JARVIS_DESKTOP_DATA=directory, JARVIS_DESKTOP_TOKEN=token)
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env) as process:
+            try:
+                from concurrent.futures import ThreadPoolExecutor
+
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    ready = executor.submit(process.stdout.readline)
+                    try:
+                        handshake = json.loads(ready.result(timeout=20))
+                    except TimeoutError:
+                        process.kill()
+                        raise
+                self.assertEqual(handshake["api_version"], 1)
+                connection = http.client.HTTPConnection("127.0.0.1", handshake["port"], timeout=3)
+                try:
+                    connection.request("GET", "/health", headers={"Authorization": f"Bearer {token}"})
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.load(response)["data"]["backend"], "ready")
+                finally:
+                    connection.close()
+            finally:
+                process.terminate()
+                process.communicate(timeout=6)
 
 
 if __name__ == "__main__":
