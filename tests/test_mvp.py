@@ -6,12 +6,12 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 from dotenv import dotenv_values
 
 from jarvis import config, llm, tools
-from jarvis.assistant import Assistant
+from jarvis.assistant import MAX_CHAT_CHARS, Assistant
 from jarvis.memory import Memory
 
 
@@ -149,13 +149,28 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(self.memory.search(), [])
 
     @patch("jarvis.assistant.chat", return_value="response")
+    @patch("jarvis.assistant.open_app")
+    def test_chat_text_does_not_dispatch_cli_commands(self, open_app, chat):
+        self.assertEqual(self.assistant.chat_text("open notepad"), "response")
+        self.assertEqual(chat.call_args.args[0][-1]["content"], "open notepad")
+        open_app.assert_not_called()
+
+    @patch("jarvis.assistant.chat")
+    def test_chat_text_rejects_invalid_or_oversized_input(self, chat):
+        for prompt in ("", "   ", "x" * (MAX_CHAT_CHARS + 1)):
+            with self.subTest(length=len(prompt)), self.assertRaises(ValueError):
+                self.assistant.chat_text(prompt)
+        chat.assert_not_called()
+        self.assertEqual(self.assistant.history, [])
+
+    @patch("jarvis.assistant.chat", return_value="response")
     def test_history_keeps_complete_turns_and_ignores_failures(self, chat):
         for index in range(8):
             self.assistant.handle(f"prompt {index}")
         self.assertEqual(len(self.assistant.history), 10)
         self.assertEqual(self.assistant.history[0]["content"], "prompt 3")
         snapshot = list(self.assistant.history)
-        chat.side_effect = llm.OllamaError("Unavailable")
+        chat.side_effect = llm.OllamaError(llm.OllamaErrorCode.UNREACHABLE, "Unavailable")
         self.assertEqual(self.assistant.handle("failed"), "Unavailable")
         self.assertEqual(self.assistant.history, snapshot)
 
@@ -182,19 +197,59 @@ class OllamaTests(unittest.TestCase):
             llm.chat([])
         opener.open.side_effect = None
         opener.open.return_value = io.BytesIO(b'{"models":[]}')
-        with self.assertRaisesRegex(llm.OllamaError, "ollama pull"):
+        with patch("jarvis.llm.OLLAMA_URL", "http://127.0.0.1:11436"), self.assertRaises(
+            llm.OllamaError
+        ) as caught:
             llm.chat([])
+        self.assertEqual(caught.exception.code, llm.OllamaErrorCode.MODEL_UNAVAILABLE)
+        self.assertIn("OLLAMA_HOST to http://127.0.0.1:11436", str(caught.exception))
+        self.assertIn("ollama pull", str(caught.exception))
 
     @patch("jarvis.llm.build_opener")
     def test_malformed_response_and_remote_endpoint(self, build):
         build.return_value.open.return_value = io.BytesIO(b"oops")
-        with self.assertRaisesRegex(llm.OllamaError, "invalid JSON"):
+        with self.assertRaisesRegex(llm.OllamaError, "invalid HTTP/JSON"):
             llm.chat([])
         build.reset_mock()
-        with patch("jarvis.llm.OLLAMA_URL", "http://example.com:11434"):
-            with self.assertRaisesRegex(llm.OllamaError, "local HTTP"):
-                llm.chat([])
+        with patch("jarvis.llm.OLLAMA_URL", "http://example.com:11434"), self.assertRaisesRegex(
+            llm.OllamaError, "local HTTP"
+        ):
+            llm.chat([])
         build.assert_not_called()
+
+
+    @patch("jarvis.llm.MODEL", "example")
+    @patch("jarvis.llm.build_opener")
+    def test_chat_404_distinguishes_missing_model_from_endpoint_error(self, build):
+        tags = b'{"models":[{"name":"example:latest"}]}'
+        for listing, expected in (
+            (tags, llm.OllamaErrorCode.HTTP_ERROR),
+            (b'{"models":[]}', llm.OllamaErrorCode.MODEL_UNAVAILABLE),
+        ):
+            with self.subTest(code=expected):
+                opener = build.return_value
+                opener.open.side_effect = [
+                    io.BytesIO(tags),
+                    HTTPError("http://localhost:11434/api/chat", 404, "Not found", {}, io.BytesIO()),
+                    io.BytesIO(listing),
+                ]
+                with self.assertRaises(llm.OllamaError) as caught:
+                    llm.chat([])
+                self.assertEqual(caught.exception.code, expected)
+
+    @patch("jarvis.llm.build_opener")
+    def test_timeout_has_distinct_error_code(self, build):
+        build.return_value.open.side_effect = URLError(TimeoutError())
+        with self.assertRaises(llm.OllamaError) as caught:
+            llm.chat([])
+        self.assertEqual(caught.exception.code, llm.OllamaErrorCode.TIMEOUT)
+
+    @patch("jarvis.llm.build_opener")
+    def test_response_is_bounded(self, build):
+        build.return_value.open.return_value = io.BytesIO(b" " * (llm.MAX_RESPONSE_BYTES + 1))
+        with self.assertRaises(llm.OllamaError) as caught:
+            llm.chat([])
+        self.assertEqual(caught.exception.code, llm.OllamaErrorCode.INVALID_RESPONSE)
 
 
 if __name__ == "__main__":
