@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Project JARVIS",
+  "version": "0.2.0",
+  "identifier": "app.projectjarvis.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self'; object-src 'none'; base-uri 'none'; connect-src 'self' ipc: http://ipc.localhost blob:"
+    },
+    "windows": [
+      { "label": "main", "title": "Project JARVIS", "width": 1080, "height": 760, "minWidth": 480, "minHeight": 600, "visible": false },
+      { "label": "overlay", "title": "JARVIS Overlay", "url": "index.html?overlay=1", "width": 390, "height": 565, "minWidth": 340, "minHeight": 430, "alwaysOnTop": true, "skipTaskbar": true, "visible": false }
+    ]
+  },
+  "bundle": { "active": true, "targets": ["nsis"], "icon": ["icons/icon.ico"] }
+}
