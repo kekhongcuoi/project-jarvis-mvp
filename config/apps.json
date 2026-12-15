@@ -1,0 +1,20 @@
+{
+  "notepad": {
+    "label": "Notepad",
+    "command": [
+      "notepad.exe"
+    ]
+  },
+  "calculator": {
+    "label": "Calculator",
+    "command": [
+      "calc.exe"
+    ]
+  },
+  "explorer": {
+    "label": "File Explorer",
+    "command": [
+      "explorer.exe"
+    ]
+  }
+}
