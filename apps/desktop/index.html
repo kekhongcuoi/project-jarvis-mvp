@@ -29,6 +29,7 @@
           <div class="composer-actions">
             <button id="record" type="button">Micro</button>
             <button id="cancel-voice" type="button" hidden>Hủy thu</button>
+            <button id="cancel-chat" type="button" hidden>Dừng trả lời</button>
             <button id="stop-speech" type="button" hidden>Dừng đọc</button>
             <button id="send" class="primary" type="submit">Gửi</button>
           </div>
@@ -49,6 +50,11 @@
         <section class="panel">
           <h2>Chẩn đoán</h2>
           <button id="diagnostics" type="button">Kiểm tra máy và model</button>
+          <form id="workflow-form">
+            <label class="sr-only" for="workflow-goal">Mục tiêu công việc</label>
+            <input id="workflow-goal" maxlength="240" placeholder="Ví dụ: Kiểm tra RAM">
+            <button type="submit">Lập kế hoạch</button>
+          </form>
           <div id="tasks" class="tasks" aria-live="polite"></div>
         </section>
         <section class="panel">
@@ -77,6 +83,13 @@
       <label class="toggle"><input type="checkbox" id="speak"> Đọc câu trả lời bằng giọng local</label>
       <label class="toggle"><input type="checkbox" id="startup"> Mở JARVIS khi đăng nhập Windows</label>
       <p id="settings-feedback" class="muted" role="status"></p>
+    </dialog>
+    <dialog id="workflow-approval">
+      <form method="dialog">
+        <h2>Chạy kế hoạch?</h2>
+        <ol id="workflow-steps"></ol>
+        <div class="actions"><button value="cancel">Hủy</button><button value="approve">Chạy</button></div>
+      </form>
     </dialog>
     <dialog id="approval">
       <form method="dialog">
