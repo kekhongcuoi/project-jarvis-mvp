@@ -47,8 +47,8 @@ For Windows acceptance, launch the desktop window with Ollama offline, retry wit
 | --- | --- | --- |
 | 0 | Repository audit and implementation plan. | See [AUDIT_REPORT.md](../AUDIT_REPORT.md). |
 | 1 | Rust/Tauri chat, tray, floating window, health, reconnect, local Ollama settings and shell-owned Python process. | Verify the installed window, tray and lifecycle on Windows. |
-| 2 | Authenticated local HTTP, typed request validation, bounded chat, SQLite conversation history, settings and memories, expiring one-use deletion approvals and a restricted tool registry. | Windows app/file/web tools stay in the CLI. Desktop file-policy hardening, streaming/WebSocket events, and CLI memory migration remain open. |
+| 2 | Authenticated local HTTP, typed request validation, bounded chat, SQLite conversation history, settings and memories, expiring one-use deletion approvals a restricted tool registry, and cancellable streamed chat over a native Tauri channel. | Windows app/file/web tools stay in the CLI. Desktop file-policy hardening, WebSocket event resync, and CLI memory migration remain open. |
 | 3 | User-initiated short capture, device selector, optional offline transcription and local voice playback with stop. | Verify Windows microphone/voice behavior with real engines. Wake word remains deferred. |
 | 4 | Local image and VRM adapters with default renderer disabled, visual state and cleanup. | Verify real VRM assets on Windows. Expression mappings and lip sync remain open. |
-| 5 | Explicit read-only system/Ollama diagnostics workflow, persisted progress and history, cooperative stop. | General planning, retry and approval-gated tool chains remain open. |
+| 5 | Explicit diagnostics and model-proposed read-only plans with a one-time review, persisted progress and history, cooperative stop. | More tool types, bounded retry and approval-gated write steps remain open. |
 | 6 | Windows packaging recipe, CI artifact configuration and opt-in startup. | Clean Windows install/upgrade/uninstall, signing and performance acceptance remain open. |
