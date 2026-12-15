@@ -9,6 +9,7 @@ from .tools import find_files, list_files, open_app, read_file, system_info, web
 
 LOGGER = logging.getLogger(__name__)
 HISTORY_LIMIT = 10
+MAX_CHAT_CHARS = 16_384
 HELP = """Commands
   open <alias> / mở <alias>
   search web <query> / tìm kiếm web <query>
@@ -113,10 +114,20 @@ class Assistant:
         return "Memory changed before deletion."
 
     def reply(self, prompt):
-        pending = [*self.history[-(HISTORY_LIMIT - 2):], {"role": "user", "content": prompt}]
+        """Adapt chat results and typed errors to the existing CLI output."""
         try:
-            answer = chat(pending)
-        except OllamaError as exc:
+            return self.chat_text(prompt)
+        except (ValueError, OllamaError) as exc:
             return str(exc)
+
+    def chat_text(self, prompt: str) -> str:
+        """Send text to the model without interpreting it as a CLI command."""
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("Enter a chat message.")
+        prompt = prompt.strip()
+        if len(prompt) > MAX_CHAT_CHARS:
+            raise ValueError(f"Chat messages must be at most {MAX_CHAT_CHARS:,} characters.")
+        pending = [*self.history[-(HISTORY_LIMIT - 2):], {"role": "user", "content": prompt}]
+        answer = chat(pending)
         self.history = [*pending, {"role": "assistant", "content": answer}]
         return answer
