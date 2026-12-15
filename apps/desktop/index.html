@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Project JARVIS</title>
+</head>
+<body>
+  <div id="app">
+    <header class="bar">
+      <div class="brand"><span class="signal" aria-hidden="true"></span><span>JARVIS</span></div>
+      <div class="actions">
+        <button id="overlay" type="button">Cửa sổ nổi</button>
+        <button id="open-main" type="button" hidden>Mở cửa sổ chính</button>
+        <button id="settings-button" type="button" aria-controls="settings" aria-expanded="false">Cài đặt</button>
+      </div>
+    </header>
+    <main>
+      <section class="chat" aria-label="Trò chuyện">
+        <div class="chat-header">
+          <div><p class="eyebrow">Trợ lý trên máy</p><h1>Trò chuyện</h1></div>
+          <span id="status" class="status" role="status">Đang kết nối</span>
+        </div>
+        <div id="messages" class="messages" role="log" aria-live="polite"></div>
+        <p id="feedback" class="feedback" role="status"></p>
+        <form id="chat-form">
+          <label for="prompt" class="sr-only">Tin nhắn</label>
+          <textarea id="prompt" rows="2" maxlength="16384" placeholder="Nhập tin nhắn…"></textarea>
+          <div class="composer-actions">
+            <button id="record" type="button">Micro</button>
+            <button id="cancel-voice" type="button" hidden>Hủy thu</button>
+            <button id="stop-speech" type="button" hidden>Dừng đọc</button>
+            <button id="send" class="primary" type="submit">Gửi</button>
+          </div>
+        </form>
+      </section>
+      <aside id="aside" class="sidebar" aria-label="Công cụ">
+        <section class="panel connection">
+          <p class="eyebrow">Ollama</p>
+          <h2 id="model">Đang kiểm tra</h2>
+          <p id="ollama-message" class="muted"></p>
+          <button id="reconnect" type="button">Kết nối lại</button>
+        </section>
+        <section id="avatar-panel" class="panel" hidden>
+          <h2>Avatar</h2>
+          <div id="avatar-view" class="avatar-view"></div>
+          <label class="upload">Chọn tệp <input id="avatar-file" type="file"></label>
+        </section>
+        <section class="panel">
+          <h2>Chẩn đoán</h2>
+          <button id="diagnostics" type="button">Kiểm tra máy và model</button>
+          <div id="tasks" class="tasks" aria-live="polite"></div>
+        </section>
+        <section class="panel">
+          <h2>Ghi nhớ</h2>
+          <form id="memory-form">
+            <label for="memory" class="sr-only">Nội dung cần lưu</label>
+            <input id="memory" maxlength="4096" placeholder="Nội dung cần lưu">
+            <button type="submit">Lưu</button>
+          </form>
+          <div id="memories" class="memories"></div>
+        </section>
+      </aside>
+    </main>
+    <dialog id="settings">
+      <form method="dialog">
+        <div class="dialog-head"><h2>Cài đặt</h2><button>Đóng</button></div>
+      </form>
+      <form id="provider-form">
+        <label>Địa chỉ Ollama <input id="ollama-endpoint" maxlength="128" required></label>
+        <label>Tên model <input id="ollama-model" maxlength="160" required></label>
+        <button type="submit">Lưu kết nối</button>
+      </form>
+      <label>Hiển thị<select id="presence"><option value="hybrid">Cửa sổ và khay hệ thống</option><option value="tray">Chỉ khay hệ thống</option><option value="overlay">Cửa sổ nổi</option></select></label>
+      <label>Avatar<select id="avatar-mode"><option value="none">Tắt</option><option value="2d">Ảnh 2D</option><option value="3d">Tệp VRM 3D</option></select></label>
+      <label>Micro<select id="microphone"><option value="">Thiết bị mặc định</option></select></label>
+      <label class="toggle"><input type="checkbox" id="speak"> Đọc câu trả lời bằng giọng local</label>
+      <label class="toggle"><input type="checkbox" id="startup"> Mở JARVIS khi đăng nhập Windows</label>
+      <p id="settings-feedback" class="muted" role="status"></p>
+    </dialog>
+    <dialog id="approval">
+      <form method="dialog">
+        <h2>Xóa ghi nhớ?</h2>
+        <p id="approval-text"></p>
+        <div class="actions"><button value="cancel">Hủy</button><button value="approve">Xóa</button></div>
+      </form>
+    </dialog>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
