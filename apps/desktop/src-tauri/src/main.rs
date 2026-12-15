@@ -10,6 +10,7 @@ use std::{
 };
 use tauri::{
     image::Image,
+    ipc::Channel,
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
     AppHandle, Manager, RunEvent, WindowEvent,
@@ -24,6 +25,7 @@ const BACKEND_ROUTES: &[(&str, &str)] = &[
     ("GET", "/settings"),
     ("POST", "/settings"),
     ("POST", "/chat"),
+    ("POST", "/chat/cancel"),
     ("POST", "/tools"),
     ("GET", "/memories"),
     ("POST", "/memories"),
@@ -32,6 +34,8 @@ const BACKEND_ROUTES: &[(&str, &str)] = &[
     ("GET", "/tasks"),
     ("POST", "/tasks"),
     ("POST", "/tasks/cancel"),
+    ("POST", "/tasks/plan"),
+    ("POST", "/tasks/approve"),
     ("POST", "/voice/transcribe"),
 ];
 
@@ -134,6 +138,26 @@ fn launch_backend(app: &AppHandle) -> Result<Backend, String> {
     Ok(backend)
 }
 
+fn backend_credentials(app: &AppHandle) -> Result<(u16, String), String> {
+    let state = app.state::<AppState>();
+    let mut process = state.0.lock().map_err(|_| "Backend state unavailable.")?;
+    if let Some(backend) = process.as_mut() {
+        if backend
+            .child
+            .try_wait()
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            *process = None;
+        }
+    }
+    if process.is_none() {
+        *process = Some(launch_backend(app)?);
+    }
+    let backend = process.as_ref().ok_or("Backend unavailable.")?;
+    Ok((backend.port, backend.token.clone()))
+}
+
 fn backend_request_inner(
     app: &AppHandle,
     method: &str,
@@ -143,25 +167,7 @@ fn backend_request_inner(
     if !BACKEND_ROUTES.contains(&(method, route)) {
         return Err("Request route is not available from the desktop.".into());
     }
-    let (port, token) = {
-        let state = app.state::<AppState>();
-        let mut process = state.0.lock().map_err(|_| "Backend state unavailable.")?;
-        if let Some(backend) = process.as_mut() {
-            if backend
-                .child
-                .try_wait()
-                .map_err(|e| e.to_string())?
-                .is_some()
-            {
-                *process = None;
-            }
-        }
-        if process.is_none() {
-            *process = Some(launch_backend(app)?);
-        }
-        let backend = process.as_ref().ok_or("Backend unavailable.")?;
-        (backend.port, backend.token.clone())
-    };
+    let (port, token) = backend_credentials(app)?;
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -202,6 +208,65 @@ async fn backend_request(
     tauri::async_runtime::spawn_blocking(move || backend_request_inner(&app, &method, &route, body))
         .await
         .map_err(|_| "The desktop backend call stopped unexpectedly.".to_string())?
+}
+
+#[tauri::command]
+async fn stream_chat(
+    app: AppHandle,
+    id: String,
+    text: String,
+    events: Channel<Value>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (port, token) = backend_credentials(&app)?;
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(185))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let response = client
+            .post(format!("http://127.0.0.1:{port}/chat/stream"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "id": id, "text": text }))
+            .send()
+            .map_err(|_| "Could not reach the desktop chat service.".to_string())?;
+        if !response.status().is_success() {
+            let mut raw = Vec::new();
+            response
+                .take(16_384)
+                .read_to_end(&mut raw)
+                .map_err(|e| e.to_string())?;
+            let parsed: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+            return Err(parsed["message"]
+                .as_str()
+                .unwrap_or("The desktop chat request failed.")
+                .to_string());
+        }
+        let mut reader = BufReader::new(response.take(MAX_REPLY_BYTES));
+        let mut line = Vec::new();
+        while reader
+            .read_until(b'\n', &mut line)
+            .map_err(|e| e.to_string())?
+            > 0
+        {
+            let event: Value =
+                serde_json::from_slice(&line).map_err(|_| "Invalid chat event stream.")?;
+            let terminal = matches!(
+                event["event"].as_str(),
+                Some("completed" | "cancelled" | "error")
+            );
+            events.send(event).map_err(|e| e.to_string())?;
+            if terminal {
+                return Ok(());
+            }
+            line.clear();
+        }
+        Err("The desktop chat stream ended before completion.".into())
+    })
+    .await
+    .map_err(|_| "The desktop streaming task stopped unexpectedly.".to_string())?
 }
 
 fn open_chat(app: &AppHandle) {
@@ -279,6 +344,7 @@ fn main() {
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             backend_request,
+            stream_chat,
             set_overlay,
             open_main,
             startup_status,
