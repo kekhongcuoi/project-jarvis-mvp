@@ -1,4 +1,6 @@
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 from enum import StrEnum
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
@@ -12,6 +14,21 @@ SYSTEM_PROMPT = (
     "Never claim to have performed an action you did not perform."
 )
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+OVERRIDE: ContextVar[tuple[str, str] | None] = ContextVar("ollama_settings", default=None)
+
+
+@contextmanager
+def configured_provider(endpoint, model):
+    """Use per-request settings while preserving the CLI's configuration."""
+    marker = OVERRIDE.set((endpoint, model))
+    try:
+        yield
+    finally:
+        OVERRIDE.reset(marker)
+
+
+def active_settings():
+    return OVERRIDE.get() or (OLLAMA_URL, MODEL)
 
 
 class OllamaErrorCode(StrEnum):
@@ -37,11 +54,12 @@ class NoRedirects(HTTPRedirectHandler):
 
 
 def loopback_endpoint():
+    endpoint, _ = active_settings()
     try:
-        url = urlsplit(OLLAMA_URL)
+        url = urlsplit(endpoint)
         if (url.scheme != "http" or url.hostname not in {"localhost", "127.0.0.1", "::1"}
                 or url.username is not None or url.path or url.query or url.fragment
-                or any(character.isspace() for character in OLLAMA_URL)
+                or any(character.isspace() for character in endpoint)
                 or url.port == 0):
             raise ValueError
     except ValueError:
@@ -49,7 +67,7 @@ def loopback_endpoint():
             OllamaErrorCode.INVALID_ENDPOINT,
             "Set OLLAMA_BASE_URL to a local HTTP address, such as http://localhost:11434.",
         ) from None
-    return OLLAMA_URL
+    return endpoint
 
 
 def request_json(endpoint, timeout, payload=None):
@@ -97,29 +115,35 @@ def model_tag(name):
 
 
 def check_model():
-    if not MODEL:
+    endpoint, model = active_settings()
+    if not model:
         raise OllamaError(OllamaErrorCode.INVALID_MODEL, "Set OLLAMA_MODEL in .env.")
     listing = request_json("/api/tags", timeout=3)
     models = listing.get("models") if isinstance(listing, dict) else None
     if not isinstance(models, list):
         raise OllamaError(
-            OllamaErrorCode.INVALID_RESPONSE, f"Ollama at {OLLAMA_URL} returned an invalid model list.",
+            OllamaErrorCode.INVALID_RESPONSE, f"Ollama at {endpoint} returned an invalid model list.",
         )
-    requested = model_tag(MODEL)
-    if not any(isinstance(entry, dict) and requested in (entry.get("name"), entry.get("model"))
-               for entry in models):
+    requested = model_tag(model)
+    available = [entry for entry in models if isinstance(entry, dict)
+                 and requested in (entry.get("name"), entry.get("model"))]
+    if OVERRIDE.get() and (any(entry.get("remote_host") or entry.get("remote_model") for entry in available)
+                           or model.casefold().endswith(("-cloud", ":cloud"))):
+        raise OllamaError(OllamaErrorCode.INVALID_MODEL, "Choose an installed, local Ollama model.")
+    if not available:
         raise OllamaError(
             OllamaErrorCode.MODEL_UNAVAILABLE,
-            f"Model {MODEL} is unavailable on Ollama at {OLLAMA_URL}. "
-            f"Set OLLAMA_HOST to {OLLAMA_URL} in your terminal, then run ollama list "
-            f"or ollama pull {MODEL} on that same server.",
+            f"Model {model} is unavailable on Ollama at {endpoint}. "
+            f"Set OLLAMA_HOST to {endpoint} in your terminal, then run ollama list "
+            f"or ollama pull {model} on that same server.",
         )
 
 
 def chat(history):
+    endpoint, model = active_settings()
     check_model()
     payload = {
-        "model": MODEL,
+        "model": model,
         "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *history],
         "stream": False,
     }
@@ -138,6 +162,6 @@ def chat(history):
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str) or not content.strip():
         raise OllamaError(
-            OllamaErrorCode.INVALID_RESPONSE, f"Ollama at {OLLAMA_URL} returned an empty or invalid chat response.",
+            OllamaErrorCode.INVALID_RESPONSE, f"Ollama at {endpoint} returned an empty or invalid chat response.",
         )
     return content.strip()

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop-windows",
+  "description": "Local JARVIS chat and overlay windows",
+  "windows": ["main", "overlay"],
+  "permissions": []
+}

@@ -1,0 +1,54 @@
+# JARVIS desktop development and installation
+
+## Windows developer setup
+
+Use Windows 10 22H2 or Windows 11, Python 3.11, Node.js 22 LTS, Rust stable with the MSVC toolchain, Microsoft C++ Build Tools with Desktop development with C++, and Microsoft Edge WebView2. See the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and [Ollama Windows requirements](https://docs.ollama.com/windows).
+
+Clone the repository, open PowerShell in the repository root, and run these once.
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+npm --prefix apps\desktop ci
+```
+
+Double-click `start-desktop.cmd`. It builds and opens the native dev window. The app starts its own Python backend on a loopback port and controls that process. It connects to an existing local Ollama instance. If your model lives on drive D and you start Ollama there with port 11436, set **Địa chỉ Ollama** to `http://127.0.0.1:11436` and **Tên model** to the tag shown by `ollama list` on that port. Use **Kết nối lại** to refresh status.
+
+The first Rust build can take several minutes. Subsequent launches reuse build artifacts. Closing a window hides it. In the system tray, use **Open chat**, **Toggle overlay**, or **Quit JARVIS**. Quit stops the Python backend owned by the shell, while independently started Ollama stays available.
+
+## Optional voice and avatar
+
+- For push-to-talk, install `requirements-voice.txt` into the same Python environment and set `JARVIS_STT_MODEL_DIR` to an existing local faster-whisper model folder. Restart JARVIS after setting the variable. Click **Micro** to record, **Kết thúc thu** to transcribe, or **Hủy thu** to discard. Recording stops after 15 seconds. Edit the transcript before sending it.
+- Enable reading aloud to use an installed local Windows voice. **Dừng đọc** interrupts playback. Language coverage depends on the installed voices. Text chat remains available when voice cannot run.
+- Choose **Ảnh 2D** or **Tệp VRM 3D** in settings and load a local PNG/JPEG/WebP or self-contained VRM. With **Tắt**, the renderer is unloaded. Avatar mode persists, while you choose the local asset again after restarting.
+
+## Windows installer
+
+The **Windows desktop** GitHub Actions workflow runs Windows tests and builds an NSIS installer. If a workflow run succeeds, its artifact is named `jarvis-windows-nsis`. To build it locally on Windows:
+
+```powershell
+.\scripts\build-windows.ps1
+```
+
+The output is under `apps\desktop\src-tauri\target\release\bundle\nsis`. The optional `-WithVoice` build bundles the transcription runtime. Whisper and Ollama model weights are supplied separately by the user. Installer signing is separate from the development build. Launch an installed app from Start Menu. Startup is opt-in in settings and starts the installed app in the tray. The app stores its desktop database and logs under its Windows application-data directory. The prototype CLI still uses its own memory database.
+
+## Verification
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+npm --prefix apps\desktop run build
+```
+
+For Windows acceptance, launch the desktop window with Ollama offline, retry with Ollama on port 11436, send two messages, verify history after restart, and verify that closing the chat keeps the tray available. Test 2D and VRM with your own assets, optional voice with both Vietnamese and English, and **Quit** while Ollama is managed separately. On a clean Windows account, run the installer, launch from Start Menu, check optional startup and verify settings/history after reinstalling.
+
+## Revision 2 status
+
+| Phase | Implemented in this slice | Remaining acceptance or scope |
+| --- | --- | --- |
+| 0 | Repository audit and implementation plan. | See [AUDIT_REPORT.md](../AUDIT_REPORT.md). |
+| 1 | Rust/Tauri chat, tray, floating window, health, reconnect, local Ollama settings and shell-owned Python process. | Verify the installed window, tray and lifecycle on Windows. |
+| 2 | Authenticated local HTTP, typed request validation, bounded chat, SQLite conversation history, settings and memories, expiring one-use deletion approvals and a restricted tool registry. | Windows app/file/web tools stay in the CLI. Desktop file-policy hardening, streaming/WebSocket events, and CLI memory migration remain open. |
+| 3 | User-initiated short capture, device selector, optional offline transcription and local voice playback with stop. | Verify Windows microphone/voice behavior with real engines. Wake word remains deferred. |
+| 4 | Local image and VRM adapters with default renderer disabled, visual state and cleanup. | Verify real VRM assets on Windows. Expression mappings and lip sync remain open. |
+| 5 | Explicit read-only system/Ollama diagnostics workflow, persisted progress and history, cooperative stop. | General planning, retry and approval-gated tool chains remain open. |
+| 6 | Windows packaging recipe, CI artifact configuration and opt-in startup. | Clean Windows install/upgrade/uninstall, signing and performance acceptance remain open. |

@@ -1,0 +1,430 @@
+import './style.css';
+import type { AvatarAdapter } from './avatar';
+
+interface Reply<T> { ok: boolean; data: T; code?: string; message?: string }
+interface Message { role: 'user' | 'assistant'; content: string }
+interface Settings { presence: 'hybrid' | 'tray' | 'overlay'; avatar: 'none' | '2d' | '3d'; endpoint: string; model: string }
+interface Health { backend: string; tools_enabled: boolean }
+interface Ollama { state: string; message: string; model: string }
+interface Memory { id: number; content: string }
+interface Task { id: string; status: string; results: Array<{ name: string; result: unknown }> }
+
+declare global {
+  interface Window {
+    __TAURI__?: { core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } };
+  }
+}
+
+function element<T extends HTMLElement>(id: string): T {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`Missing element: ${id}`);
+  return node as T;
+}
+
+async function native<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  if (!window.__TAURI__) throw new Error('Mở JARVIS bằng ứng dụng desktop.');
+  return window.__TAURI__.core.invoke<T>(command, args);
+}
+
+async function api<T>(route: string, body?: object): Promise<T> {
+  const result = await native<Reply<T>>('backend_request', {
+    method: body === undefined ? 'GET' : 'POST', route, body: body ?? null,
+  });
+  if (!result.ok) throw new Error(result.message ?? result.code ?? 'Yêu cầu thất bại.');
+  return result.data;
+}
+
+const messages = element<HTMLElement>('messages');
+const prompt = element<HTMLTextAreaElement>('prompt');
+const status = element<HTMLElement>('status');
+const feedback = element<HTMLElement>('feedback');
+const settings = element<HTMLDialogElement>('settings');
+const settingsFeedback = element<HTMLElement>('settings-feedback');
+const send = element<HTMLButtonElement>('send');
+const presence = element<HTMLSelectElement>('presence');
+const avatarMode = element<HTMLSelectElement>('avatar-mode');
+const modelView = element<HTMLElement>('avatar-view');
+const avatarPanel = element<HTMLElement>('avatar-panel');
+const avatarFile = element<HTMLInputElement>('avatar-file');
+const isOverlay = new URLSearchParams(location.search).has('overlay');
+const microphone = element<HTMLSelectElement>('microphone');
+const startup = element<HTMLInputElement>('startup');
+const record = element<HTMLButtonElement>('record');
+const cancelVoice = element<HTMLButtonElement>('cancel-voice');
+const stopSpeech = element<HTMLButtonElement>('stop-speech');
+const speak = element<HTMLInputElement>('speak');
+
+let modelLoaded: AvatarAdapter | null = null;
+let avatarRequest = 0;
+let pendingChat = false;
+let backendReady = false;
+let toolsAvailable = false;
+let poll: number | undefined;
+let voiceGeneration = 0;
+let recording: MediaRecorder | null = null;
+let transcribing = false;
+let audioStream: MediaStream | undefined;
+let audioTimer: number | undefined;
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function report(error: unknown): void {
+  feedback.textContent = messageOf(error);
+}
+
+function viewState(label: string, state: string): void {
+  status.textContent = label;
+  modelView.dataset.state = state;
+  if (modelView.firstElementChild instanceof HTMLElement) modelView.firstElementChild.dataset.state = state;
+}
+
+function message(role: Message['role'], text: string): void {
+  const item = document.createElement('div');
+  item.className = `message ${role}`;
+  item.textContent = text;
+  messages.append(item);
+  messages.scrollTop = messages.scrollHeight;
+}
+
+function renderHistory(history: Message[]): void {
+  messages.replaceChildren();
+  if (!history.length) {
+    const placeholder = document.createElement('p');
+    placeholder.className = 'placeholder';
+    placeholder.textContent = 'Bạn muốn JARVIS giúp gì?';
+    messages.append(placeholder);
+  }
+  for (const item of history) message(item.role, item.content);
+}
+
+function configureAvatar(mode: Settings['avatar']): void {
+  avatarRequest++;
+  modelLoaded?.dispose();
+  modelLoaded = null;
+  modelView.replaceChildren();
+  avatarFile.value = '';
+  avatarFile.accept = mode === '3d' ? '.vrm' : 'image/png,image/jpeg,image/webp';
+  avatarPanel.hidden = mode === 'none';
+}
+
+async function refreshOllama(): Promise<void> {
+  const info = await api<Ollama>('/ollama');
+  element('model').textContent = info.model || 'Ollama';
+  element('ollama-message').textContent = info.message;
+  if (!pendingChat && !recording && !transcribing) {
+    viewState(info.state === 'ready' ? 'Sẵn sàng' : 'Ollama chưa sẵn sàng', 'idle');
+  }
+}
+
+async function connect(): Promise<void> {
+  try {
+    viewState('Đang kết nối', 'idle');
+    const health = await api<Health>('/health');
+    backendReady = health.backend === 'ready';
+    toolsAvailable = health.tools_enabled;
+    const [history, prefs] = await Promise.all([api<Message[]>('/history'), api<Settings>('/settings')]);
+    renderHistory(history);
+    presence.value = prefs.presence;
+    element<HTMLInputElement>('ollama-endpoint').value = prefs.endpoint;
+    element<HTMLInputElement>('ollama-model').value = prefs.model;
+    if (avatarMode.value !== prefs.avatar) {
+      avatarMode.value = prefs.avatar;
+      configureAvatar(prefs.avatar);
+    }
+    element<HTMLButtonElement>('diagnostics').disabled = !toolsAvailable;
+    element<HTMLInputElement>('memory').disabled = !toolsAvailable;
+    if (!isOverlay && toolsAvailable) await Promise.all([loadMemories(), loadTasks()]);
+    await refreshOllama();
+    feedback.textContent = '';
+  } catch (error) {
+    backendReady = false;
+    viewState('Backend ngoại tuyến', 'error');
+    report(error);
+  }
+  send.disabled = !backendReady;
+}
+
+function readLocally(text: string): void {
+  if (!speak.checked || !('speechSynthesis' in window)) return;
+  const voices = speechSynthesis.getVoices().filter(voice => voice.localService);
+  const language = /[ăâđêôơư]|[àáằắèéìíòóùúỳý]/iu.test(text) ? 'vi' : 'en';
+  const voice = voices.find(item => item.lang.toLowerCase().startsWith(language));
+  if (!voice) {
+    feedback.textContent = `Chưa có giọng đọc local cho ${language === 'vi' ? 'tiếng Việt' : 'tiếng Anh'}.`;
+    return;
+  }
+  speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(text.slice(0, 12_000));
+  utterance.voice = voice;
+  utterance.lang = voice.lang;
+  utterance.onstart = () => { stopSpeech.hidden = false; viewState('Đang đọc', 'speaking'); };
+  const clear = () => { stopSpeech.hidden = true; if (!pendingChat) viewState('Sẵn sàng', 'idle'); };
+  utterance.onend = clear;
+  utterance.onerror = clear;
+  speechSynthesis.speak(utterance);
+}
+
+async function submitChat(event: SubmitEvent): Promise<void> {
+  event.preventDefault();
+  const text = prompt.value.trim();
+  if (!text || pendingChat || !backendReady) return;
+  pendingChat = true;
+  send.disabled = true;
+  stopSpeech.click();
+  feedback.textContent = '';
+  prompt.value = '';
+  messages.querySelector('.placeholder')?.remove();
+  message('user', text);
+  viewState('Đang xử lý', 'thinking');
+  try {
+    const reply = await api<{ answer: string }>('/chat', { text });
+    message('assistant', reply.answer);
+    viewState('Sẵn sàng', 'idle');
+    readLocally(reply.answer);
+  } catch (error) {
+    report(error);
+    prompt.value = text;
+    try { renderHistory(await api<Message[]>('/history')); } catch { backendReady = false; }
+    viewState(backendReady ? 'Yêu cầu lỗi' : 'Backend ngoại tuyến', 'error');
+  } finally {
+    pendingChat = false;
+    send.disabled = !backendReady;
+    prompt.focus();
+  }
+}
+
+async function loadMemories(): Promise<void> {
+  const host = element('memories');
+  const records = await api<Memory[]>('/memories');
+  host.replaceChildren();
+  for (const item of records) {
+    const row = document.createElement('div');
+    row.className = 'record';
+    const content = document.createElement('p');
+    content.textContent = item.content;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = 'Xóa';
+    remove.onclick = () => void requestRemoval(item.id).catch(report);
+    row.append(content, remove);
+    host.append(row);
+  }
+}
+
+async function requestRemoval(id: number): Promise<void> {
+  const dialog = element<HTMLDialogElement>('approval');
+  if (dialog.open) return;
+  const approval = await api<{ id: number; token: string; content: string }>('/approvals/memory', { id });
+  element('approval-text').textContent = `#${approval.id} · ${approval.content}`;
+  dialog.returnValue = 'cancel';
+  dialog.showModal();
+  await new Promise<void>(resolve => dialog.addEventListener('close', () => resolve(), { once: true }));
+  await api('/approvals/respond', { token: approval.token, approved: dialog.returnValue === 'approve' });
+  await loadMemories();
+}
+
+function taskResult(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'object' && value && 'message' in value) return String(value.message);
+  return '';
+}
+
+async function loadTasks(): Promise<void> {
+  const history = await api<Task[]>('/tasks');
+  const host = element('tasks');
+  host.replaceChildren();
+  for (const task of history.slice(0, 4)) {
+    const row = document.createElement('div');
+    row.className = 'record';
+    const label: Record<string, string> = {
+      running: 'Đang chạy', cancelled: 'Đã hủy', completed: 'Hoàn tất', failed: 'Có lỗi', interrupted: 'Bị gián đoạn',
+    };
+    row.textContent = [label[task.status] ?? task.status, ...task.results.map(item => taskResult(item.result))].join('\n');
+    if (task.status === 'running') {
+      const stop = document.createElement('button');
+      stop.type = 'button';
+      stop.textContent = 'Dừng';
+      stop.onclick = () => void api('/tasks/cancel', { id: task.id }).then(loadTasks).catch(report);
+      row.append(stop);
+    }
+    host.append(row);
+  }
+  window.clearTimeout(poll);
+  if (history.some(task => task.status === 'running')) {
+    poll = window.setTimeout(() => void loadTasks().catch(report), 750);
+  }
+}
+
+async function listMicrophones(): Promise<void> {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  const current = microphone.value;
+  const devices = (await navigator.mediaDevices.enumerateDevices()).filter(device => device.kind === 'audioinput');
+  microphone.replaceChildren(new Option('Thiết bị mặc định', ''));
+  devices.forEach((device, index) => microphone.add(new Option(device.label || `Micro ${index + 1}`, device.deviceId)));
+  microphone.value = current || '';
+}
+
+function releaseCapture(): void {
+  window.clearTimeout(audioTimer);
+  if (recording?.state === 'recording') recording.stop();
+  recording = null;
+  audioStream?.getTracks().forEach(track => track.stop());
+  audioStream = undefined;
+  record.textContent = 'Micro';
+  record.disabled = false;
+  cancelVoice.hidden = true;
+}
+
+async function asBase64(audio: Blob): Promise<string> {
+  const reader = new FileReader();
+  return await new Promise((resolve, reject) => {
+    reader.onerror = reject;
+    reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+    reader.readAsDataURL(audio);
+  });
+}
+
+async function startCapture(): Promise<void> {
+  if (transcribing) return;
+  if (recording) { releaseCapture(); return; }
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder?.isTypeSupported('audio/webm;codecs=opus')) {
+    throw new Error('Trình hiển thị này chưa hỗ trợ thu âm WebM.');
+  }
+  const generation = ++voiceGeneration;
+  stopSpeech.click();
+  record.disabled = true;
+  cancelVoice.hidden = false;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: microphone.value ? { deviceId: { exact: microphone.value } } : true,
+    });
+    if (generation !== voiceGeneration || document.hidden) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    audioStream = stream;
+    const recorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 64000 });
+    recording = recorder;
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = ({ data }) => { if (data.size) chunks.push(data); };
+    recorder.onerror = () => { voiceGeneration++; releaseCapture(); report('Không thể thu âm trên thiết bị này.'); };
+    recorder.onstop = () => {
+      if (generation !== voiceGeneration || !chunks.length) return;
+      transcribing = true;
+      record.disabled = true;
+      cancelVoice.hidden = false;
+      viewState('Đang nhận dạng', 'transcribing');
+      void asBase64(new Blob(chunks, { type: 'audio/webm' }))
+        .then(audio => api<{ text: string }>('/voice/transcribe', { audio }))
+        .then(result => {
+          if (generation !== voiceGeneration) return;
+          if (result.text) { prompt.value = result.text; prompt.focus(); }
+          else { feedback.textContent = 'Không tìm thấy lời nói trong bản thu.'; }
+          viewState('Sẵn sàng', 'idle');
+        })
+        .catch(error => { if (generation === voiceGeneration) { report(error); viewState('Voice chưa sẵn sàng', 'error'); } })
+        .finally(() => {
+          transcribing = false;
+          record.disabled = false;
+          cancelVoice.hidden = true;
+        });
+    };
+    recorder.start();
+    audioTimer = window.setTimeout(releaseCapture, 15_000);
+    record.textContent = 'Kết thúc thu';
+    viewState('Đang nghe', 'listening');
+    await listMicrophones();
+  } catch (error) {
+    releaseCapture();
+    throw error;
+  } finally {
+    if (!transcribing) record.disabled = false;
+  }
+}
+
+element('chat-form').addEventListener('submit', event => void submitChat(event as SubmitEvent));
+prompt.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    element<HTMLFormElement>('chat-form').requestSubmit();
+  }
+});
+element('reconnect').onclick = () => void connect();
+element('overlay').onclick = () => void native('set_overlay', { visible: true }).catch(report);
+element('open-main').onclick = () => void native('open_main').catch(report);
+element('settings-button').onclick = () => {
+  settings.showModal();
+  element('settings-button').setAttribute('aria-expanded', 'true');
+  settingsFeedback.textContent = '';
+  void listMicrophones().catch(() => { settingsFeedback.textContent = 'Danh sách micro chưa sẵn sàng.'; });
+  void native<boolean>('startup_status').then(value => { startup.checked = value; }).catch(() => {});
+};
+settings.onclose = () => element('settings-button').setAttribute('aria-expanded', 'false');
+element('provider-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const endpoint = element<HTMLInputElement>('ollama-endpoint').value;
+  const model = element<HTMLInputElement>('ollama-model').value;
+  void api<Settings>('/settings', { endpoint, model }).then(refreshOllama)
+    .then(() => { settingsFeedback.textContent = 'Đã lưu kết nối Ollama.'; })
+    .catch(error => { settingsFeedback.textContent = messageOf(error); });
+});
+presence.onchange = () => {
+  void api<Settings>('/settings', { presence: presence.value }).then(async prefs => {
+    await native('set_overlay', { visible: prefs.presence === 'overlay' });
+    if (prefs.presence === 'tray') settingsFeedback.textContent = 'Đóng cửa sổ để ẩn JARVIS về khay hệ thống.';
+  }).catch(error => { settingsFeedback.textContent = messageOf(error); });
+};
+avatarMode.onchange = () => {
+  void api<Settings>('/settings', { avatar: avatarMode.value }).then(prefs => configureAvatar(prefs.avatar))
+    .catch(error => { settingsFeedback.textContent = messageOf(error); });
+};
+avatarFile.onchange = () => {
+  const file = avatarFile.files?.[0];
+  if (!file) return;
+  if (file.size > 32 * 1024 * 1024) { report('Chọn tệp avatar dưới 32 MB.'); return; }
+  const generation = ++avatarRequest;
+  modelLoaded?.dispose();
+  modelLoaded = null;
+  const staging = document.createElement('div');
+  staging.className = 'avatar-view';
+  staging.dataset.state = modelView.dataset.state;
+  void import('./avatar').then(adapter => avatarMode.value === '3d'
+    ? adapter.vrmAvatar(file, staging) : adapter.imageAvatar(file, staging)).then(avatar => {
+    if (generation !== avatarRequest) { avatar.dispose(); return; }
+    modelView.replaceChildren(staging);
+    modelLoaded = avatar;
+  }).catch(error => { if (generation === avatarRequest) report(error); });
+};
+startup.onchange = () => {
+  const wanted = startup.checked;
+  void native('set_startup', { enabled: wanted }).catch(error => {
+    startup.checked = !wanted;
+    settingsFeedback.textContent = messageOf(error);
+  });
+};
+element('memory-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const input = element<HTMLInputElement>('memory');
+  if (!input.value.trim()) return;
+  void api('/memories', { content: input.value }).then(() => { input.value = ''; return loadMemories(); }).catch(report);
+});
+element('diagnostics').onclick = () => { void api('/tasks', { name: 'diagnostics' }).then(loadTasks).catch(report); };
+record.onclick = () => void startCapture().catch(report);
+cancelVoice.onclick = () => { voiceGeneration++; releaseCapture(); viewState('Đã hủy', 'idle'); };
+stopSpeech.onclick = () => { window.speechSynthesis?.cancel(); stopSpeech.hidden = true; };
+speak.onchange = () => { if (!speak.checked) stopSpeech.click(); };
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { voiceGeneration++; releaseCapture(); stopSpeech.click(); }
+  else if (!pendingChat && backendReady) {
+    void api<Message[]>('/history').then(renderHistory).catch(report);
+  }
+});
+window.addEventListener('pagehide', () => modelLoaded?.dispose());
+send.disabled = true;
+if (isOverlay) {
+  document.body.classList.add('overlay');
+  element('open-main').hidden = false;
+}
+void connect();

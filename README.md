@@ -1,8 +1,12 @@
-# Project JARVIS MVP
+# Project JARVIS
 
-A local-first Windows personal assistant with a Python terminal interface, Ollama chat, and SQLite memory. The CLI supports Vietnamese and English commands.
+A local-first Windows personal assistant with a Tauri desktop application, a Python CLI, Ollama chat, and SQLite memory. The CLI supports Vietnamese and English commands.
 
-## Windows setup
+## Windows desktop
+
+See [Desktop setup and installer](docs/DESKTOP.md). After setup, double-click `start-desktop.cmd` to open the development build.
+
+## Windows CLI setup
 
 Install Python 3.11 or later and [Ollama](https://ollama.com/download/windows). Open PowerShell in the project folder (the folder containing this README).
 

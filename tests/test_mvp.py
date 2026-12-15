@@ -4,6 +4,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
@@ -113,7 +114,7 @@ class CoreTests(unittest.TestCase):
         self.assistant = Assistant(self.memory, self.confirm)
 
     def test_existing_database_and_casefolded_literal_search(self):
-        with sqlite3.connect(self.database) as db:
+        with closing(sqlite3.connect(self.database)) as db, db:
             db.execute("INSERT INTO memories(content) VALUES (?)", ("CÁ 100%",))
         memory = Memory(self.database)
         self.assertEqual(memory.search("cá")[0][1], "CÁ 100%")
