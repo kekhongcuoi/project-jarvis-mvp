@@ -1,0 +1,423 @@
+"""Authenticated loopback service for the JARVIS desktop application."""
+
+import json
+import logging
+import os
+import secrets
+import sqlite3
+import sys
+import threading
+import time
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from . import llm
+from .assistant import HISTORY_LIMIT, MAX_CHAT_CHARS, Assistant
+from .config import tools_enabled
+from .tools import system_info
+from .voice import Transcriber, VoiceError
+
+LOGGER = logging.getLogger(__name__)
+MAX_BODY = 96 * 1024
+MAX_VOICE_BODY = 2_050_000
+MODES = {"hybrid", "tray", "overlay"}
+AVATARS = {"none", "2d", "3d"}
+
+
+class ApiError(Exception):
+    def __init__(self, status, code, message):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+def exact_fields(data, fields):
+    if set(data) != set(fields):
+        raise ApiError(400, "invalid_input", "Unexpected or missing request fields.")
+
+
+def text_field(data, name, limit):
+    value = data.get(name)
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise ApiError(400, "invalid_input", f"{name} must be nonempty text up to {limit} characters.")
+    return value.strip()
+
+
+class DesktopCore:
+    def __init__(self, data_dir):
+        data_dir.mkdir(parents=True, exist_ok=True)
+        self.database = data_dir / "desktop.sqlite3"
+        self.assistant = Assistant()
+        self.transcriber = Transcriber()
+        self.chat_lock = threading.Lock()
+        self.approval_lock = threading.Lock()
+        self.approvals = {}
+        self.task_lock = threading.Lock()
+        self.active_task = None
+        with closing(self.connect()) as db, db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS turns (
+                    id INTEGER PRIMARY KEY, user TEXT NOT NULL, assistant TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS settings (
+                    name TEXT PRIMARY KEY, value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS desktop_memories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id TEXT PRIMARY KEY, status TEXT NOT NULL,
+                    results TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+                UPDATE tasks SET status = 'interrupted' WHERE status = 'running';
+            """)
+
+    def connect(self):
+        return sqlite3.connect(self.database, timeout=5)
+
+    def history(self, limit=30):
+        with closing(self.connect()) as db:
+            rows = db.execute(
+                "SELECT user, assistant FROM turns ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        selected = []
+        size = 0
+        for row in rows:
+            size += sum(len(content.encode("utf-8")) for content in row)
+            if size > 3 * 1024 * 1024:
+                break
+            selected.append(row)
+        return [{"role": role, "content": content} for row in reversed(selected)
+                for role, content in zip(("user", "assistant"), row, strict=True)]
+
+    def chat(self, body):
+        exact_fields(body, {"text"})
+        prompt = text_field(body, "text", MAX_CHAT_CHARS)
+        if not self.chat_lock.acquire(blocking=False):
+            raise ApiError(409, "busy", "A chat request is already running.")
+        try:
+            self.assistant.history = self.history(HISTORY_LIMIT // 2)
+            with self.provider():
+                answer = self.assistant.chat_text(prompt)
+            with closing(self.connect()) as db, db:
+                db.execute("INSERT INTO turns(user, assistant) VALUES (?, ?)", (prompt, answer))
+            return {"answer": answer}
+        finally:
+            self.chat_lock.release()
+
+    def settings(self):
+        result = {"presence": "hybrid", "avatar": "none", "endpoint": llm.OLLAMA_URL, "model": llm.MODEL}
+        with closing(self.connect()) as db:
+            result.update(dict(db.execute("SELECT name, value FROM settings")))
+        return result
+
+    def update_settings(self, body):
+        if (not body or set(body) - {"presence", "avatar", "endpoint", "model"}
+                or any(not isinstance(value, str) for value in body.values())
+                or ("presence" in body and body["presence"] not in MODES)
+                or ("avatar" in body and body["avatar"] not in AVATARS)):
+            raise ApiError(400, "invalid_input", "Choose supported desktop settings.")
+        current = self.settings() | body
+        model = text_field(current, "model", 160)
+        endpoint = text_field(current, "endpoint", 128).rstrip("/")
+        if model.casefold().endswith(("-cloud", ":cloud")):
+            raise ApiError(400, "invalid_model", "Choose an installed, local Ollama model.")
+        try:
+            with llm.configured_provider(endpoint, model):
+                llm.loopback_endpoint()
+        except llm.OllamaError as exc:
+            raise ApiError(400, exc.code, str(exc)) from exc
+        body = {name: {"model": model, "endpoint": endpoint}.get(name, value) for name, value in body.items()}
+        with closing(self.connect()) as db, db:
+            db.executemany("INSERT OR REPLACE INTO settings(name, value) VALUES (?, ?)", body.items())
+        return self.settings()
+
+    def provider(self):
+        current = self.settings()
+        return llm.configured_provider(current["endpoint"], current["model"])
+
+    def ollama_status(self):
+        with self.provider():
+            _, model = llm.active_settings()
+            try:
+                llm.check_model()
+            except llm.OllamaError as exc:
+                return {"state": exc.code, "message": str(exc), "model": model}
+            return {"state": "ready", "message": "Ollama is ready.", "model": model}
+
+    @staticmethod
+    def require_tools():
+        if not tools_enabled():
+            raise ApiError(403, "tools_disabled", "Chat-only mode is enabled.")
+
+    def run_tool(self, body):
+        self.require_tools()
+        exact_fields(body, {"name"})
+        name = text_field(body, "name", 40)
+        registry = {"system_info": system_info, "ollama_status": self.ollama_status}
+        operation = registry.get(name)
+        if operation is None:
+            raise ApiError(404, "unknown_tool", "Tool is not registered for the desktop.")
+        result = operation()
+        LOGGER.info("Desktop tool completed: %s", name)
+        return {"name": name, "result": result}
+
+    def memories(self):
+        self.require_tools()
+        with closing(self.connect()) as db:
+            db.row_factory = sqlite3.Row
+            return [dict(row) for row in db.execute(
+                "SELECT id, content, created_at FROM desktop_memories ORDER BY id DESC LIMIT 50"
+            )]
+
+    def remember(self, body):
+        self.require_tools()
+        exact_fields(body, {"content"})
+        content = text_field(body, "content", 4096)
+        with closing(self.connect()) as db, db:
+            identifier = db.execute(
+                "INSERT INTO desktop_memories(content) VALUES (?)", (content,)
+            ).lastrowid
+        return {"id": identifier}
+
+    def request_removal(self, body):
+        self.require_tools()
+        exact_fields(body, {"id"})
+        identifier = body["id"]
+        if type(identifier) is not int or not 0 < identifier < 2**63:
+            raise ApiError(400, "invalid_input", "Enter a valid memory ID.")
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT content FROM desktop_memories WHERE id = ?", (identifier,)).fetchone()
+        if row is None:
+            raise ApiError(404, "memory_missing", "Memory was not found.")
+        token = secrets.token_urlsafe(24)
+        now = time.monotonic()
+        with self.approval_lock:
+            self.approvals = {k: value for k, value in self.approvals.items() if value[0] > now}
+            if len(self.approvals) >= 32:
+                raise ApiError(429, "too_many_approvals", "Wait for outstanding approvals to expire.")
+            self.approvals[token] = (now + 60, identifier, row[0])
+        return {"token": token, "content": row[0], "id": identifier, "expires_in": 60}
+
+    def confirm_removal(self, body):
+        self.require_tools()
+        exact_fields(body, {"token", "approved"})
+        token = text_field(body, "token", 80)
+        if type(body["approved"]) is not bool:
+            raise ApiError(400, "invalid_input", "Approval must be a boolean.")
+        with self.approval_lock:
+            approval = self.approvals.pop(token, None)
+        if approval is None or approval[0] <= time.monotonic():
+            raise ApiError(409, "approval_expired", "Request a new approval.")
+        if not body["approved"]:
+            LOGGER.info("Desktop memory deletion rejected: id=%d", approval[1])
+            return {"deleted": False}
+        with closing(self.connect()) as db, db:
+            deleted = db.execute(
+                "DELETE FROM desktop_memories WHERE id = ? AND content = ?", approval[1:]
+            ).rowcount == 1
+        LOGGER.info("Desktop memory deletion outcome: id=%d deleted=%s", approval[1], deleted)
+        return {"deleted": deleted}
+
+    def transcribe(self, body):
+        exact_fields(body, {"audio"})
+        try:
+            return {"text": self.transcriber.transcribe(body["audio"])}
+        except VoiceError as exc:
+            raise ApiError(422, "voice_unavailable", str(exc)) from exc
+
+    def task_history(self):
+        self.require_tools()
+        with closing(self.connect()) as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute(
+                "SELECT id, status, results, created_at FROM tasks ORDER BY rowid DESC LIMIT 20"
+            ).fetchall()
+        return [dict(row, results=json.loads(row["results"])) for row in rows]
+
+    def start_task(self, body):
+        self.require_tools()
+        exact_fields(body, {"name"})
+        if body["name"] != "diagnostics":
+            raise ApiError(404, "unknown_workflow", "Choose the diagnostics workflow.")
+        with self.task_lock:
+            if self.active_task:
+                raise ApiError(409, "busy", "A workflow is already running.")
+            identifier = secrets.token_hex(12)
+            stop = threading.Event()
+            with closing(self.connect()) as db, db:
+                db.execute("INSERT INTO tasks(id, status, results) VALUES (?, 'running', '[]')", (identifier,))
+            self.active_task = (identifier, stop)
+            threading.Thread(target=self.execute_task, args=(identifier, stop), daemon=True).start()
+        return {"id": identifier}
+
+    def execute_task(self, identifier, stop):
+        results = []
+        status = "completed"
+
+        def update(state):
+            with closing(self.connect()) as db, db:
+                db.execute(
+                    "UPDATE tasks SET status = ?, results = ? WHERE id = ?",
+                    (state, json.dumps(results), identifier),
+                )
+
+        try:
+            for name in ("system_info", "ollama_status"):
+                if stop.is_set():
+                    break
+                results.append(self.run_tool({"name": name}))
+                update("running")
+            if stop.is_set():
+                status = "cancelled"
+        except (ApiError, OSError, sqlite3.Error):
+            LOGGER.warning("Diagnostics workflow failed: id=%s", identifier)
+            status = "failed"
+        finally:
+            with self.task_lock:
+                try:
+                    update("cancelled" if stop.is_set() else status)
+                finally:
+                    self.active_task = None
+
+    def stop_task(self, body):
+        self.require_tools()
+        exact_fields(body, {"id"})
+        identifier = text_field(body, "id", 48)
+        with self.task_lock:
+            if not self.active_task or self.active_task[0] != identifier:
+                raise ApiError(409, "task_inactive", "This workflow is no longer running.")
+            self.active_task[1].set()
+        return {"cancellation_requested": True}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        self.request.settimeout(12)
+        super().setup()
+
+    def log_message(self, *_args):
+        # Avoid standard access logs, which may include untrusted URL content.
+        pass
+
+    def respond(self, status, body):
+        payload = json.dumps(body).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def read_json(self):
+        length = self.headers.get("Content-Length", "")
+        if not length.isascii() or not length.isdecimal() or len(length) > 7:
+            raise ApiError(400, "invalid_body", "JSON request size is required.")
+        limit = MAX_VOICE_BODY if self.path == "/voice/transcribe" else MAX_BODY
+        if int(length) > limit:
+            raise ApiError(413, "body_too_large", "Request is too large.")
+        if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
+            raise ApiError(415, "invalid_body", "Send a JSON request.")
+        try:
+            value = json.loads(self.rfile.read(int(length)))
+        except (ValueError, UnicodeError, RecursionError) as exc:
+            raise ApiError(400, "invalid_json", "Send valid JSON.") from exc
+        if not isinstance(value, dict):
+            raise ApiError(400, "invalid_json", "Request must be an object.")
+        return value
+
+    def dispatch(self, method):
+        try:
+            if self.headers.get("Origin") is not None or not secrets.compare_digest(
+                self.headers.get("Authorization", "").encode("utf-8"), self.server.authorization
+            ):
+                raise ApiError(401, "unauthorized", "Desktop session authentication required.")
+            core = self.server.core
+            get = {
+                "/health": lambda: {"backend": "ready", "api_version": 1, "tools_enabled": tools_enabled()},
+                "/ollama": core.ollama_status,
+                "/history": core.history,
+                "/settings": core.settings,
+                "/memories": core.memories,
+                "/tasks": core.task_history,
+            }
+            post = {
+                "/chat": core.chat,
+                "/settings": core.update_settings,
+                "/tools": core.run_tool,
+                "/memories": core.remember,
+                "/approvals/memory": core.request_removal,
+                "/approvals/respond": core.confirm_removal,
+                "/tasks": core.start_task,
+                "/tasks/cancel": core.stop_task,
+                "/voice/transcribe": core.transcribe,
+            }
+            operation = (get if method == "GET" else post).get(self.path)
+            if operation is None:
+                raise ApiError(404, "not_found", "Route was not found.")
+            result = operation() if method == "GET" else operation(self.read_json())
+            response = 200, {"ok": True, "data": result}
+        except ApiError as exc:
+            response = exc.status, {"ok": False, "code": exc.code, "message": str(exc)}
+        except llm.OllamaError as exc:
+            response = 502, {"ok": False, "code": exc.code, "message": str(exc)}
+        except ValueError as exc:
+            response = 400, {"ok": False, "code": "invalid_input", "message": str(exc)}
+        except (OSError, sqlite3.Error):
+            LOGGER.warning("Desktop request failed: %s", method)
+            response = 500, {"ok": False, "code": "operation_failed", "message": "Local operation failed."}
+        try:
+            self.respond(*response)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            return
+
+    def do_GET(self):
+        self.dispatch("GET")
+
+    def do_POST(self):
+        self.dispatch("POST")
+
+
+class DesktopServer(ThreadingHTTPServer):
+    def __init__(self, core, token, port=0):
+        if not token or len(token) < 32:
+            raise ValueError("A desktop session token is required.")
+        self.core = core
+        self.authorization = f"Bearer {token}".encode()
+        self.slots = threading.BoundedSemaphore(12)
+        super().__init__(("127.0.0.1", port), Handler)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
+def main():
+    logging.basicConfig(level=logging.INFO)
+    directory = os.environ.get("JARVIS_DESKTOP_DATA")
+    token = os.environ.pop("JARVIS_DESKTOP_TOKEN", "")
+    if not directory or not Path(directory).is_absolute() or len(token) < 32:
+        print("Start this backend from the JARVIS desktop shell.", file=sys.stderr)
+        return 2
+    with DesktopServer(DesktopCore(Path(directory)), token) as server:
+        print(json.dumps({"port": server.server_port, "api_version": 1}), flush=True)
+        server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
