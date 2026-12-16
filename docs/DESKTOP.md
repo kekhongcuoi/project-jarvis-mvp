@@ -36,6 +36,10 @@ Enable **Cho phép xác nhận từng thao tác Notepad** in **Cài đặt**. Ob
 
 This increment supports a single control-scoped click, movement of the caret to the document end, and appending printable text at the end of a document. The browser, other applications and editors exposed through unsupported controls provide no supervised input option here.
 
+## Run an approved Notepad workflow
+
+Choose **Workflow: chuyển con trỏ rồi thêm văn bản** after observing Notepad. Review the exact text and approve once for the two listed steps. The existing task runner verifies the caret before it attempts to append, then verifies the complete edit. It stops when the target, focus, permission or postcondition fails. Follow the task in **Chẩn đoán**, or stop it with either **Dừng** in task history or **Dừng điều khiển**. Task history records step results and failure codes without the text entered in Notepad.
+
 ## Optional voice and avatar
 
 - For push-to-talk, install `requirements-voice.txt` into the same Python environment and choose an existing local faster-whisper model folder under **Thư mục model Whisper local** in settings. Click **Micro** to record, **Kết thúc thu** to transcribe, or **Hủy thu** to discard. Recording stops after 15 seconds. Edit the transcript before sending it.

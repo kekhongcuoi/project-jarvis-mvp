@@ -297,7 +297,11 @@ class DesktopCore:
     def propose_editor_action(self, body):
         exact_fields(body, {"capture_id", "action", "text"})
         capture_id = text_field(body, "capture_id", 24)
-        action = EditorAction.parse(body["action"], body["text"])
+        kind = body["action"]
+        if kind == "append_note":
+            steps = (EditorAction("press_end"), EditorAction.parse("type_text", body["text"]))
+        else:
+            steps = (EditorAction.parse(kind, body["text"]),)
         with self.approval_lock:
             self.require_editor_scope()
             window, _ = self.editor_target(capture_id)
@@ -305,10 +309,10 @@ class DesktopCore:
                 raise ApiError(409, "editor_busy", "A supervised action is already running.")
             deadline = time.monotonic() + 25
             token = secrets.token_urlsafe(24)
-            self.editor_approval = (token, deadline, capture_id, action)
-        LOGGER.info("Desktop editor action proposed: %s", action.kind)
+            self.editor_approval = (token, deadline, capture_id, steps)
+        LOGGER.info("Desktop editor action proposed: %s", kind)
         return {
-            "token": token, "expires_in": 25, "action": action.kind, "text": action.text,
+            "token": token, "expires_in": 25, "action": kind, "text": steps[-1].text,
             "window": window.title or window.executable,
         }
 
@@ -322,7 +326,7 @@ class DesktopCore:
             if not approval or not secrets.compare_digest(approval[0], token):
                 raise ApiError(409, "approval_expired", "Prepare a new editor action.")
             self.editor_approval = None
-            _, deadline, capture_id, action = approval
+            _, deadline, capture_id, steps = approval
             if not body["approved"]:
                 return {"state": "declined"}
             if deadline <= time.monotonic():
@@ -331,6 +335,9 @@ class DesktopCore:
             if self.active_editor_action:
                 raise ApiError(409, "editor_busy", "A supervised action is already running.")
             window, editor = self.editor_target(capture_id, consume=True)
+            if len(steps) > 1:
+                return self.start_steps(steps, editor=(window, editor))
+            action = steps[0]
             stop = threading.Event()
             self.active_editor_action = stop
         try:
@@ -532,7 +539,7 @@ class DesktopCore:
             raise ApiError(404, "unknown_workflow", "Choose the diagnostics workflow.")
         return self.start_steps(("system_info", "ollama_status"))
 
-    def start_steps(self, steps):
+    def start_steps(self, steps, editor=None):
         with self.task_lock:
             if self.active_task:
                 raise ApiError(409, "busy", "A workflow is already running.")
@@ -541,13 +548,16 @@ class DesktopCore:
             with closing(self.connect()) as db, db:
                 db.execute("INSERT INTO tasks(id, status, results) VALUES (?, 'running', '[]')", (identifier,))
             self.active_task = (identifier, stop)
-            threading.Thread(target=self.execute_task, args=(identifier, stop, steps), daemon=True).start()
+            if editor is not None:
+                self.active_editor_action = stop
+            threading.Thread(target=self.execute_task, args=(identifier, stop, steps, editor), daemon=True).start()
         LOGGER.info("Desktop workflow started: id=%s", identifier)
         return {"id": identifier}
 
-    def execute_task(self, identifier, stop, steps):
+    def execute_task(self, identifier, stop, steps, editor=None):
         results = []
         status = "completed"
+        deadline = time.monotonic() + 15
 
         def update(state):
             with closing(self.connect()) as db, db:
@@ -557,22 +567,40 @@ class DesktopCore:
                 )
 
         try:
-            for name in steps:
+            for step in steps:
                 if stop.is_set():
                     break
-                results.append(self.run_tool({"name": name}))
+                if editor is None:
+                    results.append(self.run_tool({"name": step}))
+                else:
+                    self.require_editor_scope()
+                    if time.monotonic() >= deadline:
+                        raise ObservationError(408, "workflow_timeout", "The editor workflow deadline expired.")
+                    window, handle = editor
+                    result = WindowsEditor(window, handle, stop).run(step)
+                    results.append({"name": step.kind, "result": result})
                 update("running")
             if stop.is_set():
                 status = "cancelled"
-        except (ApiError, OSError, sqlite3.Error):
-            LOGGER.warning("Diagnostics workflow failed: id=%s", identifier)
+        except (ApiError, ObservationError, OSError, sqlite3.Error) as exc:
+            LOGGER.warning("Desktop workflow failed: id=%s", identifier)
             status = "failed"
+            if editor is not None:
+                results.append({
+                    "name": step.kind, "result": {"state": "failed", "code": getattr(exc, "code", "editor_failed")},
+                })
         finally:
-            with self.task_lock:
-                try:
-                    update("cancelled" if stop.is_set() else status)
-                finally:
-                    self.active_task = None
+            try:
+                with self.task_lock:
+                    try:
+                        update("cancelled" if stop.is_set() else status)
+                    finally:
+                        self.active_task = None
+            finally:
+                if editor is not None:
+                    with self.approval_lock:
+                        if self.active_editor_action is stop:
+                            self.active_editor_action = None
 
     def stop_task(self, body):
         self.require_tools()
