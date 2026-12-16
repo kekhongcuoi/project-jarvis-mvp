@@ -67,6 +67,8 @@ let pendingChat = false;
 let activeChat: string | null = null;
 let backendReady = false;
 let toolsAvailable = false;
+let importingMemories = false;
+let memoryListRevision = 0;
 let poll: number | undefined;
 let voiceGeneration = 0;
 let recording: MediaRecorder | null = null;
@@ -148,6 +150,8 @@ async function connect(): Promise<void> {
     applyAvatarPreference(prefs.avatar);
     element<HTMLButtonElement>('diagnostics').disabled = !toolsAvailable;
     element<HTMLInputElement>('memory').disabled = !toolsAvailable;
+    element<HTMLInputElement>('memory-export').disabled = !toolsAvailable;
+    element<HTMLButtonElement>('import-memories').disabled = !toolsAvailable || importingMemories;
     element<HTMLInputElement>('workflow-goal').disabled = !toolsAvailable;
     element<HTMLInputElement>('tool-argument').disabled = !toolsAvailable;
     if (!isOverlay && toolsAvailable) await Promise.all([loadMemories(), loadTasks()]);
@@ -243,10 +247,21 @@ async function submitChat(event: SubmitEvent): Promise<void> {
   }
 }
 
-async function loadMemories(): Promise<void> {
+async function loadMemories(before?: number): Promise<void> {
+  const revision = ++memoryListRevision;
   const host = element('memories');
-  const records = await api<Memory[]>('/memories');
-  host.replaceChildren();
+  const older = element<HTMLButtonElement>('older-memories');
+  older.disabled = true;
+  let records: Memory[];
+  try {
+    records = before === undefined
+      ? await api<Memory[]>('/memories')
+      : await api<Memory[]>('/memories/page', { before });
+  } finally {
+    if (revision === memoryListRevision) older.disabled = false;
+  }
+  if (revision !== memoryListRevision) return;
+  if (before === undefined) host.replaceChildren();
   for (const item of records) {
     const row = document.createElement('div');
     row.className = 'record';
@@ -258,6 +273,47 @@ async function loadMemories(): Promise<void> {
     remove.onclick = () => void requestRemoval(item.id).catch(report);
     row.append(content, remove);
     host.append(row);
+  }
+  older.hidden = records.length < 50;
+  older.onclick = () => {
+    const last = records.at(-1);
+    if (last) void loadMemories(last.id).catch(report);
+  };
+}
+
+async function importMemories(): Promise<void> {
+  const input = element<HTMLInputElement>('memory-export');
+  const button = element<HTMLButtonElement>('import-memories');
+  const status = element('memory-import-feedback');
+  const file = input.files?.[0];
+  if (!file || !toolsAvailable || importingMemories) return;
+  if (file.size > 1024 * 1024) {
+    status.textContent = 'Tệp ghi nhớ vượt quá 1 MiB.';
+    return;
+  }
+  importingMemories = true;
+  input.disabled = true;
+  button.disabled = true;
+  try {
+    let document: unknown;
+    try {
+      document = JSON.parse(await file.text()) as unknown;
+    } catch {
+      throw new Error('Không đọc được tệp JSON đã xuất từ JARVIS CLI.');
+    }
+    if (document === null || typeof document !== 'object' || Array.isArray(document)) {
+      throw new Error('Tệp ghi nhớ phải chứa một đối tượng JSON.');
+    }
+    const result = await api<{ imported: number; skipped: number }>('/memories/import', document);
+    status.textContent = `Đã nhập ${result.imported} ghi nhớ. Bỏ qua ${result.skipped} mục đã nhập trước đó.`;
+    input.value = '';
+    await loadMemories().catch(report);
+  } catch (error) {
+    status.textContent = messageOf(error);
+  } finally {
+    importingMemories = false;
+    input.disabled = !toolsAvailable;
+    button.disabled = !toolsAvailable;
   }
 }
 
@@ -472,6 +528,10 @@ element('memory-form').addEventListener('submit', event => {
   const input = element<HTMLInputElement>('memory');
   if (!input.value.trim()) return;
   void api('/memories', { content: input.value }).then(() => { input.value = ''; return loadMemories(); }).catch(report);
+});
+element('memory-import-form').addEventListener('submit', event => {
+  event.preventDefault();
+  void importMemories();
 });
 element('diagnostics').onclick = () => { void api('/tasks', { name: 'diagnostics' }).then(loadTasks).catch(report); };
 element('workflow-form').addEventListener('submit', event => {
