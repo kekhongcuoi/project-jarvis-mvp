@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import llm
 from .assistant import HISTORY_LIMIT, MAX_CHAT_CHARS, Assistant
+from .computer_use import ComputerObserver, ObservationError, normalize_exclusions
 from .config import tools_enabled
 from .desktop_files import read_document
 from .memory_transfer import MAX_EXPORT_BYTES, validate_export
@@ -55,6 +56,7 @@ class DesktopCore:
         self.database = data_dir / "desktop.sqlite3"
         self.assistant = Assistant()
         self.transcriber = Transcriber()
+        self.observer = ComputerObserver()
         self.chat_lock = threading.Lock()
         self.stream_lock = threading.Lock()
         self.active_stream = None
@@ -167,16 +169,20 @@ class DesktopCore:
         result = {
             "presence": "hybrid", "avatar": "none", "endpoint": llm.OLLAMA_URL, "model": llm.MODEL,
             "stt_model": os.environ.get("JARVIS_STT_MODEL_DIR", ""),
+            "observation": "off", "observation_excluded_apps": "",
         }
         with closing(self.connect()) as db:
             result.update(dict(db.execute("SELECT name, value FROM settings")))
         return result
 
     def update_settings(self, body):
-        if (not body or set(body) - {"presence", "avatar", "endpoint", "model", "stt_model"}
+        if (not body or set(body) - {
+                "presence", "avatar", "endpoint", "model", "stt_model", "observation", "observation_excluded_apps",
+            }
                 or any(not isinstance(value, str) for value in body.values())
                 or ("presence" in body and body["presence"] not in MODES)
-                or ("avatar" in body and body["avatar"] not in AVATARS)):
+                or ("avatar" in body and body["avatar"] not in AVATARS)
+                or ("observation" in body and body["observation"] not in {"off", "observe_only"})):
             raise ApiError(400, "invalid_input", "Choose supported desktop settings.")
         current = self.settings() | body
         model = text_field(current, "model", 160)
@@ -195,6 +201,11 @@ class DesktopCore:
         ):
             raise ApiError(400, "invalid_stt_model", "Choose an existing local Whisper model folder.")
         normalized = {"model": model, "endpoint": endpoint, "stt_model": stt_model}
+        if "observation_excluded_apps" in body:
+            excluded = body["observation_excluded_apps"]
+            if len(excluded) > 3000:
+                raise ApiError(400, "invalid_input", "The exclusion list is too long.")
+            normalized["observation_excluded_apps"] = normalize_exclusions(excluded)
         body = {name: normalized.get(name, value) for name, value in body.items()}
         with closing(self.connect()) as db, db:
             db.executemany("INSERT OR REPLACE INTO settings(name, value) VALUES (?, ?)", body.items())
@@ -228,6 +239,7 @@ class DesktopCore:
             "open_app": (open_app, 64),
             "web_search": (web_search, 256),
             "read_document": (read_document, 4096),
+            "observe_window": (self.observe_window, 124),
         }
         if name not in registry:
             raise ApiError(404, "unknown_tool", "Tool is not registered for the desktop.")
@@ -241,6 +253,22 @@ class DesktopCore:
             raise ApiError(404, "tool_input_missing", "The local document or application was not found.") from exc
         LOGGER.info("Desktop tool completed: %s", name)
         return {"name": name, "result": result}
+
+    def observe_window(self, executable):
+        settings = self.settings()
+        if settings["observation"] != "observe_only":
+            raise ApiError(403, "observation_disabled", "Enable screen observation in Settings first.")
+        try:
+            observation = self.observer.capture(executable, settings["observation_excluded_apps"])
+        except ObservationError as exc:
+            LOGGER.info("Desktop observation stopped: %s", exc.code)
+            raise ApiError(exc.status, exc.code, str(exc)) from exc
+
+        self.require_tools()
+        current = self.settings()
+        if any(current[key] != settings[key] for key in ("observation", "observation_excluded_apps")):
+            raise ApiError(409, "observation_scope_changed", "Observation permissions changed. Start a new capture.")
+        return observation
 
     def memory_count(self):
         with closing(self.connect()) as db:

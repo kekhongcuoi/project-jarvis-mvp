@@ -20,6 +20,16 @@ The first Rust build can take several minutes. Subsequent launches reuse build a
 
 The default app aliases are `notepad`, `calculator`, and `explorer`. Web search sends exactly the entered terms to the default browser and its search provider. To enable text reads, set `JARVIS_ALLOWED_ROOTS` to explicit folders before running the desktop app. Installed JARVIS uses the user environment setting, while developer runs can also use `.env`. Only regular UTF-8 files up to 64 KiB are supported. The desktop does not use model output to choose file paths or launch apps.
 
+## Observe a window on Windows
+
+Enable **Cho phép quan sát theo yêu cầu** in **Cài đặt** and click **Lưu quyền quan sát**. In **Quan sát màn hình**, enter the target executable such as `notepad.exe`, click **Quan sát cửa sổ**, and switch to that app within three seconds. JARVIS checks that the selected app is in the foreground and shows one same-window preview, monitor information, and available accessibility controls. Use **Xóa bản xem trước** to clear it immediately. The preview clears after one minute.
+
+Observation starts disabled. The exclusion list accepts comma-separated executable names, and turning observation off is independent of chat and voice. The preview and controls stay in this desktop session, outside chat, the model, and disk storage. An app may expose a limited accessibility tree or block capture. Use only windows you intend to view. The installer includes the observation dependencies. On a developer checkout, install them with:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-computer-use.txt
+```
+
 ## Optional voice and avatar
 
 - For push-to-talk, install `requirements-voice.txt` into the same Python environment and choose an existing local faster-whisper model folder under **Thư mục model Whisper local** in settings. Click **Micro** to record, **Kết thúc thu** to transcribe, or **Hủy thu** to discard. Recording stops after 15 seconds. Edit the transcript before sending it.

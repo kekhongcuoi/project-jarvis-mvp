@@ -3,7 +3,18 @@ import type { AvatarAdapter } from './avatar';
 
 interface Reply<T> { ok: boolean; data: T; code?: string; message?: string }
 interface Message { role: 'user' | 'assistant'; content: string }
-interface Settings { presence: 'hybrid' | 'tray' | 'overlay'; avatar: 'none' | '2d' | '3d'; endpoint: string; model: string; stt_model: string }
+interface Settings {
+  presence: 'hybrid' | 'tray' | 'overlay'; avatar: 'none' | '2d' | '3d';
+  endpoint: string; model: string; stt_model: string;
+  observation: 'off' | 'observe_only'; observation_excluded_apps: string;
+}
+interface Observation {
+  active_window: { title: string; executable: string; dpi: number };
+  monitor_id: string; screen_width: number; screen_height: number;
+  image: { mime: string; base64: string };
+  uia_status: 'available' | 'limited' | 'unavailable';
+  controls: Array<{ type: string; name: string; enabled: boolean; focused: boolean }>;
+}
 interface Health { backend: string; tools_enabled: boolean }
 interface Ollama { state: string; message: string; model: string }
 interface ChatEvent {
@@ -60,6 +71,15 @@ const cancelVoice = element<HTMLButtonElement>('cancel-voice');
 const stopSpeech = element<HTMLButtonElement>('stop-speech');
 const cancelChat = element<HTMLButtonElement>('cancel-chat');
 const speak = element<HTMLInputElement>('speak');
+const observationPanel = element('observation-panel');
+const observationEnabled = element<HTMLInputElement>('observation-enabled');
+const observationExclusions = element<HTMLInputElement>('observation-exclusions');
+const observeWindow = element<HTMLButtonElement>('observe-window');
+const observationStatus = element('observation-status');
+const observationImage = element<HTMLImageElement>('observation-image');
+const observationControls = element('observation-controls');
+const clearObservation = element<HTMLButtonElement>('clear-observation');
+let observationRevision = 0;
 
 let modelLoaded: AvatarAdapter | null = null;
 let avatarRequest = 0;
@@ -148,6 +168,7 @@ async function connect(): Promise<void> {
     element<HTMLInputElement>('ollama-model').value = prefs.model;
     element<HTMLInputElement>('whisper-path').value = prefs.stt_model;
     applyAvatarPreference(prefs.avatar);
+    setObservationSettings(prefs);
     element<HTMLButtonElement>('diagnostics').disabled = !toolsAvailable;
     element<HTMLInputElement>('memory').disabled = !toolsAvailable;
     element<HTMLInputElement>('memory-export').disabled = !toolsAvailable;
@@ -159,6 +180,8 @@ async function connect(): Promise<void> {
     feedback.textContent = '';
   } catch (error) {
     backendReady = false;
+    resetObservation();
+    observeWindow.disabled = true;
     viewState('Backend ngoại tuyến', 'error');
     report(error);
   }
@@ -523,6 +546,80 @@ startup.onchange = () => {
     settingsFeedback.textContent = messageOf(error);
   });
 };
+function resetObservation(): void {
+  observationRevision++;
+  observationStatus.textContent = '';
+  observationImage.removeAttribute('src');
+  observationImage.hidden = true;
+  observationControls.replaceChildren();
+  clearObservation.hidden = true;
+  observeWindow.disabled = !backendReady || observationPanel.hidden;
+}
+
+function setObservationSettings(prefs: Settings): void {
+  observationEnabled.checked = prefs.observation === 'observe_only';
+  observationExclusions.value = prefs.observation_excluded_apps;
+  observationPanel.hidden = isOverlay || !toolsAvailable || !observationEnabled.checked;
+  resetObservation();
+}
+
+element('observation-settings').hidden = isOverlay;
+element('observation-settings').addEventListener('submit', event => {
+  event.preventDefault();
+  resetObservation();
+  void api<Settings>('/settings', {
+    observation: observationEnabled.checked ? 'observe_only' : 'off',
+    observation_excluded_apps: observationExclusions.value,
+  }).then(prefs => {
+    setObservationSettings(prefs);
+    settingsFeedback.textContent = 'Đã lưu quyền quan sát.';
+  }).catch(error => { settingsFeedback.textContent = messageOf(error); });
+});
+
+clearObservation.onclick = resetObservation;
+element('observation-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const executable = element<HTMLInputElement>('observation-app').value.trim();
+  if (!executable || observeWindow.disabled) return;
+  resetObservation();
+  const revision = observationRevision;
+  observeWindow.disabled = true;
+  clearObservation.hidden = false;
+  clearObservation.textContent = 'Hủy quan sát';
+  observationStatus.textContent = 'Chuyển sang cửa sổ đã chọn trong 3 giây. JARVIS sẽ chụp một lần.';
+  window.setTimeout(() => {
+    if (revision !== observationRevision) return;
+    observationStatus.textContent = 'Đang quan sát cửa sổ…';
+    clearObservation.textContent = 'Bỏ qua kết quả';
+    void api<{ result: Observation }>('/tools', { name: 'observe_window', argument: executable })
+      .then(({ result }) => {
+        if (revision !== observationRevision) return;
+        const target = result.active_window;
+        const details = result.uia_status === 'unavailable' ? ' · UI Automation không khả dụng'
+          : result.uia_status === 'limited' ? ' · Danh sách điều khiển được giới hạn' : '';
+        observationStatus.textContent = `${target.title || target.executable} · ${result.monitor_id} · ${result.screen_width} × ${result.screen_height}${details}`;
+        if (result.image.mime === 'image/jpeg') {
+          observationImage.src = `data:image/jpeg;base64,${result.image.base64}`;
+          observationImage.hidden = false;
+        }
+        for (const control of result.controls) {
+          const item = document.createElement('li');
+          item.textContent = [control.type, control.name, control.focused ? 'đang chọn' : '',
+            control.enabled ? '' : 'bị vô hiệu hóa'].filter(Boolean).join(' · ');
+          observationControls.append(item);
+        }
+        window.setTimeout(() => {
+          if (revision === observationRevision) resetObservation();
+        }, 60000);
+      }).catch(error => {
+        if (revision === observationRevision) observationStatus.textContent = messageOf(error);
+      }).finally(() => {
+        if (revision !== observationRevision) return;
+        observeWindow.disabled = false;
+        clearObservation.textContent = 'Xóa bản xem trước';
+      });
+  }, 3000);
+});
 element('memory-form').addEventListener('submit', event => {
   event.preventDefault();
   const input = element<HTMLInputElement>('memory');
