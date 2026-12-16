@@ -22,7 +22,7 @@ The default app aliases are `notepad`, `calculator`, and `explorer`. Web search 
 
 ## Optional voice and avatar
 
-- For push-to-talk, install `requirements-voice.txt` into the same Python environment and set `JARVIS_STT_MODEL_DIR` to an existing local faster-whisper model folder. Restart JARVIS after setting the variable. Click **Micro** to record, **Kết thúc thu** to transcribe, or **Hủy thu** to discard. Recording stops after 15 seconds. Edit the transcript before sending it.
+- For push-to-talk, install `requirements-voice.txt` into the same Python environment and choose an existing local faster-whisper model folder under **Thư mục model Whisper local** in settings. Click **Micro** to record, **Kết thúc thu** to transcribe, or **Hủy thu** to discard. Recording stops after 15 seconds. Edit the transcript before sending it.
 - Enable reading aloud to use an installed local Windows voice. **Dừng đọc** interrupts playback. Language coverage depends on the installed voices. Text chat remains available when voice cannot run.
 - Choose **Ảnh 2D** or **Tệp VRM 3D** in settings and load a local PNG/JPEG/WebP or self-contained VRM. With **Tắt**, the renderer is unloaded. Avatar mode persists, while you choose the local asset again after restarting.
 
@@ -34,7 +34,7 @@ The **Windows desktop** GitHub Actions workflow runs Windows tests and builds an
 .\scripts\build-windows.ps1
 ```
 
-The output is under `apps\desktop\src-tauri\target\release\bundle\nsis`. The optional `-WithVoice` build bundles the transcription runtime. Whisper and Ollama model weights are supplied separately by the user. Installer signing is separate from the development build. Launch an installed app from Start Menu. Startup is opt-in in settings and starts the installed app in the tray. The app stores its desktop database and logs under its Windows application-data directory. The prototype CLI still uses its own memory database.
+The output is under `apps\desktop\src-tauri\target\release\bundle\nsis`. The Windows CI artifact bundles the transcription runtime. For a local installer with the same runtime, use `-WithVoice`. Whisper and Ollama model weights are supplied separately by the user. Installer signing is separate from the development build. Launch an installed app from Start Menu. Startup is opt-in in settings and starts the installed app in the tray. The app stores its desktop database and logs under its Windows application-data directory. The prototype CLI still uses its own memory database.
 
 ## Verification
 
