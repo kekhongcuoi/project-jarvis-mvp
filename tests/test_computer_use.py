@@ -107,6 +107,31 @@ class ComputerUseTests(unittest.TestCase):
                 EditorAction.parse(kind, text)
         self.assertEqual(EditorAction.parse("type_text", "Xin chào 🌱").text, "Xin chào 🌱")
 
+    def test_delegation_only_moves_the_caret_when_needed(self):
+        for initial_selection in ((0, 0), (4, 4)):
+            with self.subTest(initial_selection=initial_selection):
+                runner = object.__new__(WindowsEditor)
+                runner.require_target = Mock()
+                runner.text = Mock(return_value="note")
+                runner.selection = Mock(side_effect=(initial_selection, (4, 4)))
+                runner.message = Mock()
+                result = runner.apply(EditorAction("ensure_end"))
+                self.assertEqual(result, {
+                    "state": "verified", "action": "ensure_end", "moved": initial_selection != (4, 4),
+                })
+                if initial_selection == (4, 4):
+                    runner.message.assert_not_called()
+                else:
+                    runner.message.assert_called_once_with(0xB1, 4, 4)
+
+    def test_expired_editor_grant_blocks_input_before_win32(self):
+        runner = object.__new__(WindowsEditor)
+        runner.stop = threading.Event()
+        runner.deadline = 0
+        with self.assertRaises(ObservationError) as error:
+            runner.message(0xC2)
+        self.assertEqual(error.exception.code, "workflow_timeout")
+
     @unittest.skipUnless(sys.platform == "win32", "Requires Windows")
     def test_windows_observer_binds_native_apis(self):
         observer = WindowsObserver()
@@ -172,6 +197,8 @@ class ComputerUseTests(unittest.TestCase):
             stop = threading.Event()
             runner = WindowsEditor(window, target, stop)
             self.assertEqual(pump(executor.submit(runner.run, EditorAction("press_end")))["state"], "verified")
+            checked = pump(executor.submit(runner.run, EditorAction("ensure_end")))
+            self.assertEqual(checked, {"state": "verified", "action": "ensure_end", "moved": False})
             action = EditorAction("type_text", " Xin chào")
             self.assertEqual(pump(executor.submit(runner.run, action))["state"], "verified")
             stop.set()
