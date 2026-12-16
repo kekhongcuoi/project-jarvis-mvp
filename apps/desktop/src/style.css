@@ -105,3 +105,7 @@ body.overlay .chat { height: calc(100dvh - 80px); min-height: 340px; }
 }
 #provider-form button { margin-top: 8px; }
 .avatar-view > .avatar-view { width: 100%; }
+
+.panel .tool-form { display: grid; }
+#tool-result { font: inherit; max-height: 180px; overflow: auto; white-space: pre-wrap; margin-bottom: 0; }
+#tool-result:empty { display: none; }
