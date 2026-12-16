@@ -6,6 +6,7 @@ import re
 import secrets
 import sys
 import threading
+import time
 from ctypes import wintypes
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -160,6 +161,7 @@ class WindowsObserver:
         for key in ("handle", "pid", "monitor_id", "screen_width", "screen_height"):
             active_window.pop(key)
         return {
+            "_window": window,
             "version": 1, "capture_id": secrets.token_hex(12), "timestamp": datetime.now(UTC).isoformat(),
             "capture_status": "completed", "monitor_id": window.monitor_id,
             "screen_width": window.screen_width, "screen_height": window.screen_height,
@@ -222,6 +224,7 @@ def read_controls(walker, element, pid):
             controls.append({
                 "type": control_type,
                 "name": (element.CurrentName or "")[:120] if kind in NAMED_CONTROL_TYPES else "",
+                "_native_handle": element.CurrentNativeWindowHandle if kind == 50004 else 0,
                 "enabled": bool(element.CurrentIsEnabled),
                 "focused": bool(element.CurrentHasKeyboardFocus),
                 "bounds": [bounds.left, bounds.top, bounds.right, bounds.bottom],
@@ -238,6 +241,20 @@ def read_controls(walker, element, pid):
 class ComputerObserver:
     def __init__(self):
         self.slot = threading.Lock()
+        self.target_lock = threading.Lock()
+        self.target = None
+        self.revision = 0
+
+    def editor_target(self, capture_id, consume=False):
+        with self.target_lock:
+            saved = self.target
+            if not saved or saved[0] != capture_id or saved[1] <= time.monotonic():
+                raise ObservationError(
+                    409, "observation_expired", "Observe the Notepad window again before controlling it.",
+                )
+            if consume:
+                self.target = None
+            return saved[2:]
 
     def capture(self, executable, exclusions):
         name = executable_name(executable)
@@ -248,6 +265,10 @@ class ComputerObserver:
         if not self.slot.acquire(blocking=False):
             raise ObservationError(409, "observation_busy", "A screen observation is already running.")
         result = Queue(maxsize=1)
+        with self.target_lock:
+            self.revision += 1
+            revision = self.revision
+            self.target = None
 
         def observe():
             try:
@@ -270,4 +291,14 @@ class ComputerObserver:
             raise ObservationError(504, "observation_timeout", "The selected window did not respond.") from None
         if isinstance(outcome, ObservationError):
             raise outcome
+        window = outcome.pop("_window", None)
+        editors = {
+            handle
+            for control in outcome.get("controls", [])
+            if (handle := control.pop("_native_handle", 0)) and control["enabled"]
+        }
+        with self.target_lock:
+            outcome["native_editor"] = bool(window and len(editors) == 1 and revision == self.revision)
+            if outcome["native_editor"]:
+                self.target = (outcome["capture_id"], time.monotonic() + 60, window, editors.pop())
         return outcome
