@@ -53,6 +53,27 @@ class DesktopTests(unittest.TestCase):
             200, {"ok": True, "data": {"api_version": 1, "backend": "ready", "tools_enabled": True}},
         ))
 
+    def test_window_observation_uses_existing_desktop_permissions(self):
+        request = {"name": "observe_window", "argument": "notepad.exe"}
+        self.assertEqual(self.call("/tools", request, token=False)[0], 401)
+        self.assertEqual(self.call("/tools", request)[1]["code"], "observation_disabled")
+        self.assertEqual(self.call("/settings", {"observation": "assist"})[0], 400)
+        self.assertEqual(self.call("/settings", {"observation": "observe_only"})[0], 200)
+        self.assertEqual(
+            self.call("/settings", {"observation_excluded_apps": "Chrome.exe"})[1]["data"][
+                "observation_excluded_apps"
+            ],
+            "chrome.exe",
+        )
+        with patch.object(self.core.observer, "capture", return_value={"capture_id": "demo"}) as capture:
+            self.assertEqual(self.call("/tools", request)[1]["data"]["result"], {"capture_id": "demo"})
+            capture.assert_called_once_with("notepad.exe", "chrome.exe")
+        self.assertEqual(self.call("/tools", request | {"argument": "chrome.exe"})[1]["code"], "excluded_app")
+        with patch.dict(os.environ, {"JARVIS_TOOLS_ENABLED": "false"}):
+            self.assertEqual(self.call("/tools", request)[1]["code"], "tools_disabled")
+        with patch("jarvis.desktop.llm.chat", return_value='{"steps":["observe_window"]}'):
+            self.assertEqual(self.call("/tasks/plan", {"goal": "Observe"})[0], 422)
+
     def test_cli_memory_export_and_import(self):
         source = self.directory / "cli.sqlite3"
         output = self.directory / "memories.json"
