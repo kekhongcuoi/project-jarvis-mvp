@@ -368,7 +368,25 @@ async function requestRemoval(id: number): Promise<void> {
 
 function taskResult(value: unknown): string {
   if (typeof value === 'string') return value;
-  if (typeof value === 'object' && value && 'message' in value) return String(value.message);
+  if (typeof value === 'object' && value) {
+    if ('message' in value) return String(value.message);
+    if ('state' in value && value.state === 'verified' && 'action' in value) {
+      const action = String(value.action);
+      return `Đã xác minh · ${editorLabels[action] ?? action}`;
+    }
+    if ('state' in value && value.state === 'failed' && 'code' in value) {
+      const explanations: Record<string, string> = {
+        focus_lost: 'Ô soạn thảo mất focus',
+        target_changed: 'Cửa sổ đích đã thay đổi',
+        editor_changed: 'Ô soạn thảo không còn khả dụng',
+        verification_failed: 'Không xác minh được kết quả',
+        editor_denied: 'Quyền điều khiển đã thay đổi',
+        workflow_timeout: 'Đã hết thời gian thực thi',
+      };
+      const code = String(value.code);
+      return `Dừng tại bước lỗi · ${explanations[code] ?? code}`;
+    }
+  }
   return '';
 }
 
@@ -382,7 +400,7 @@ async function loadTasks(): Promise<void> {
     const label: Record<string, string> = {
       running: 'Đang chạy', cancelled: 'Đã hủy', completed: 'Hoàn tất', failed: 'Có lỗi', interrupted: 'Bị gián đoạn',
     };
-    row.textContent = [label[task.status] ?? task.status, ...task.results.map(item => taskResult(item.result))].join('\n');
+    row.textContent = [label[task.status] ?? task.status, ...task.results.map(item => taskResult(item.result)).filter(Boolean)].join('\n');
     if (task.status === 'running') {
       const stop = document.createElement('button');
       stop.type = 'button';
