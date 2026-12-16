@@ -128,6 +128,28 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(self.call("/memories", {"content": "Disabled"})[0], 403)
             self.assertEqual(self.call("/tasks", {"name": "diagnostics"})[0], 403)
 
+    def test_file_tool_reads_only_approved_text(self):
+        directory = self.directory / "allowed"
+        directory.mkdir()
+        allowed = directory / "note.txt"
+        allowed.write_text("Xin chào", encoding="utf-8")
+        outside = self.directory / "outside.txt"
+        outside.write_text("outside", encoding="utf-8")
+        with patch.dict(os.environ, {"JARVIS_ALLOWED_ROOTS": str(directory)}):
+            request = {"name": "read_document", "argument": str(allowed)}
+            self.assertEqual(self.call("/tools", request)[1]["data"]["result"], "Xin chào")
+            self.assertEqual(self.call("/tools", request | {"argument": str(outside)})[0], 403)
+            allowed.write_bytes(b"x" * 65_537)
+            self.assertEqual(self.call("/tools", request)[0], 400)
+
+    def test_app_and_web_are_explicit_calls_with_bounded_input(self):
+        with patch("jarvis.desktop.open_app", return_value="Requested") as opener:
+            self.assertEqual(self.call("/tools", {"name": "open_app", "argument": "notepad"})[0], 200)
+            opener.assert_called_once_with("notepad")
+        with patch("jarvis.desktop.web_search") as search:
+            self.assertEqual(self.call("/tools", {"name": "web_search", "argument": "a" * 257})[0], 400)
+            search.assert_not_called()
+
     def test_memory_approval_is_explicit_one_time_and_expires(self):
         identifier = self.call("/memories", {"content": "Nhớ Po"})[1]["data"]["id"]
         approval = self.call("/approvals/memory", {"id": identifier})[1]["data"]
