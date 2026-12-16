@@ -108,6 +108,12 @@ function renderHistory(history: Message[]): void {
   for (const item of history) message(item.role, item.content);
 }
 
+function applyAvatarPreference(mode: Settings['avatar']): void {
+  if (avatarMode.value === mode) return;
+  avatarMode.value = mode;
+  configureAvatar(mode);
+}
+
 function configureAvatar(mode: Settings['avatar']): void {
   avatarRequest++;
   modelLoaded?.dispose();
@@ -139,10 +145,7 @@ async function connect(): Promise<void> {
     element<HTMLInputElement>('ollama-endpoint').value = prefs.endpoint;
     element<HTMLInputElement>('ollama-model').value = prefs.model;
     element<HTMLInputElement>('whisper-path').value = prefs.stt_model;
-    if (avatarMode.value !== prefs.avatar) {
-      avatarMode.value = prefs.avatar;
-      configureAvatar(prefs.avatar);
-    }
+    applyAvatarPreference(prefs.avatar);
     element<HTMLButtonElement>('diagnostics').disabled = !toolsAvailable;
     element<HTMLInputElement>('memory').disabled = !toolsAvailable;
     element<HTMLInputElement>('workflow-goal').disabled = !toolsAvailable;
@@ -173,6 +176,12 @@ function readLocally(text: string): void {
   utterance.lang = voice.lang;
   utterance.onstart = () => { stopSpeech.hidden = false; viewState('Đang đọc', 'speaking'); };
   const clear = () => { stopSpeech.hidden = true; if (!pendingChat) viewState('Sẵn sàng', 'idle'); };
+  utterance.onboundary = () => {
+    modelView.dataset.speechBoundary = String(performance.now());
+    if (modelView.firstElementChild instanceof HTMLElement) {
+      modelView.firstElementChild.dataset.speechBoundary = modelView.dataset.speechBoundary;
+    }
+  };
   utterance.onend = clear;
   utterance.onerror = clear;
   speechSynthesis.speak(utterance);
@@ -517,6 +526,9 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) { voiceGeneration++; releaseCapture(); stopSpeech.click(); }
   else if (!pendingChat && backendReady) {
     void api<Message[]>('/history').then(renderHistory).catch(report);
+    if (isOverlay) {
+      void api<Settings>('/settings').then(prefs => applyAvatarPreference(prefs.avatar)).catch(report);
+    }
   }
 });
 window.addEventListener('pagehide', () => modelLoaded?.dispose());
@@ -524,5 +536,6 @@ send.disabled = true;
 if (isOverlay) {
   document.body.classList.add('overlay');
   element('open-main').hidden = false;
+  document.querySelector('.chat-header')?.after(avatarPanel);
 }
 void connect();
