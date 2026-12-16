@@ -10,7 +10,8 @@
     <header class="bar">
       <div class="brand"><span class="signal" aria-hidden="true"></span><span>JARVIS</span></div>
       <div class="actions">
-        <button id="overlay" type="button">Cửa sổ nổi</button>
+        <button id="stop-editor-action" type="button" hidden>Dừng điều khiển</button>
+      <button id="overlay" type="button">Cửa sổ nổi</button>
         <button id="open-main" type="button" hidden>Mở cửa sổ chính</button>
         <button id="settings-button" type="button" aria-controls="settings" aria-expanded="false">Cài đặt</button>
       </div>
@@ -83,6 +84,17 @@
           <img id="observation-image" alt="Ảnh cửa sổ được quan sát" hidden>
           <ul id="observation-controls"></ul>
           <button id="clear-observation" type="button" hidden>Xóa bản xem trước</button>
+          <form id="editor-input-form" class="tool-form" hidden>
+            <label for="editor-action">Thao tác trong Notepad</label>
+            <select id="editor-action">
+              <option value="click">Bấm vào ô soạn thảo</option>
+              <option value="press_end">Đưa con trỏ về cuối văn bản</option>
+              <option value="type_text">Thêm văn bản vào cuối</option>
+            </select>
+            <input id="editor-text" aria-label="Văn bản thêm vào Notepad" maxlength="128" hidden>
+            <button type="submit">Xem lại thao tác</button>
+          </form>
+          <p id="editor-result" role="status"></p>
         </section>
         <section class="panel">
           <h2>Ghi nhớ</h2>
@@ -127,10 +139,20 @@
         <label>Ứng dụng loại trừ, cách nhau bằng dấu phẩy
           <input id="observation-exclusions" maxlength="3000" placeholder="Ví dụ: keepass.exe, chrome.exe">
         </label>
+        <label class="toggle"><input type="checkbox" id="editor-enabled"> Cho phép xác nhận từng thao tác Notepad</label>
         <button type="submit">Lưu quyền quan sát</button>
       </form>
       <label class="toggle"><input type="checkbox" id="startup"> Mở JARVIS khi đăng nhập Windows</label>
       <p id="settings-feedback" class="muted" role="status"></p>
+    </dialog>
+    <dialog id="editor-approval">
+      <form method="dialog">
+        <h2>Xác nhận thao tác Notepad</h2>
+        <p id="editor-approval-target"></p>
+        <p id="editor-approval-preview"></p>
+        <p id="editor-approval-impact"></p>
+        <div class="actions"><button value="cancel">Từ chối</button><button value="approve">Cho phép một lần</button></div>
+      </form>
     </dialog>
     <dialog id="workflow-approval">
       <form method="dialog">
