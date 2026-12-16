@@ -16,6 +16,10 @@ Double-click `start-desktop.cmd`. It builds and opens the native dev window. The
 
 The first Rust build can take several minutes. Subsequent launches reuse build artifacts. Closing a window hides it. In the system tray, use **Open chat**, **Toggle overlay**, or **Quit JARVIS**. Quit stops the Python backend owned by the shell, while independently started Ollama stays available.
 
+## Desktop tools
+
+The default app aliases are `notepad`, `calculator`, and `explorer`. Web search sends exactly the entered terms to the default browser and its search provider. To enable text reads, set `JARVIS_ALLOWED_ROOTS` to explicit folders before running the desktop app. Installed JARVIS uses the user environment setting, while developer runs can also use `.env`. Only regular UTF-8 files up to 64 KiB are supported. The desktop does not use model output to choose file paths or launch apps.
+
 ## Optional voice and avatar
 
 - For push-to-talk, install `requirements-voice.txt` into the same Python environment and set `JARVIS_STT_MODEL_DIR` to an existing local faster-whisper model folder. Restart JARVIS after setting the variable. Click **Micro** to record, **Kết thúc thu** to transcribe, or **Hủy thu** to discard. Recording stops after 15 seconds. Edit the transcript before sending it.
@@ -47,7 +51,7 @@ For Windows acceptance, launch the desktop window with Ollama offline, retry wit
 | --- | --- | --- |
 | 0 | Repository audit and implementation plan. | See [AUDIT_REPORT.md](../AUDIT_REPORT.md). |
 | 1 | Rust/Tauri chat, tray, floating window, health, reconnect, local Ollama settings and shell-owned Python process. | Verify the installed window, tray and lifecycle on Windows. |
-| 2 | Authenticated local HTTP, typed request validation, bounded chat, SQLite conversation history, settings and memories, expiring one-use deletion approvals a restricted tool registry, and cancellable streamed chat over a native Tauri channel. | Windows app/file/web tools stay in the CLI. Desktop file-policy hardening, WebSocket event resync, and CLI memory migration remain open. |
+| 2 | Authenticated local HTTP, typed request validation, bounded chat, SQLite conversation history, settings and memories, expiring one-use deletion approvals a restricted tool registry, and cancellable streamed chat over a native Tauri channel. | Open an allowlisted app, submit web search explicitly, and read approved UTF-8 text through the verified Windows file handle. Bulk file enumeration, WebSocket event resync and CLI memory migration remain open. |
 | 3 | User-initiated short capture, device selector, optional offline transcription and local voice playback with stop. | Verify Windows microphone/voice behavior with real engines. Wake word remains deferred. |
 | 4 | Local image and VRM adapters with default renderer disabled, visual state and cleanup. | Verify real VRM assets on Windows. Expression mappings and lip sync remain open. |
 | 5 | Explicit diagnostics and model-proposed read-only plans with a one-time review, persisted progress and history, cooperative stop. | More tool types, bounded retry and approval-gated write steps remain open. |
