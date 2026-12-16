@@ -58,6 +58,21 @@
           <div id="tasks" class="tasks" aria-live="polite"></div>
         </section>
         <section class="panel">
+          <h2>Công cụ</h2>
+          <form id="tool-form" class="tool-form">
+            <label for="tool-kind" class="sr-only">Công cụ</label>
+            <select id="tool-kind">
+              <option value="open_app">Mở ứng dụng được cấp quyền</option>
+              <option value="web_search">Tìm trên web bằng trình duyệt</option>
+              <option value="read_document">Đọc tài liệu đã cấp quyền</option>
+            </select>
+            <label for="tool-argument" class="sr-only">Đối số</label>
+            <input id="tool-argument" maxlength="4096" placeholder="Ví dụ: notepad">
+            <button type="submit">Chạy công cụ</button>
+          </form>
+          <pre id="tool-result" aria-live="polite"></pre>
+        </section>
+        <section class="panel">
           <h2>Ghi nhớ</h2>
           <form id="memory-form">
             <label for="memory" class="sr-only">Nội dung cần lưu</label>
@@ -79,6 +94,10 @@
       </form>
       <label>Hiển thị<select id="presence"><option value="hybrid">Cửa sổ và khay hệ thống</option><option value="tray">Chỉ khay hệ thống</option><option value="overlay">Cửa sổ nổi</option></select></label>
       <label>Avatar<select id="avatar-mode"><option value="none">Tắt</option><option value="2d">Ảnh 2D</option><option value="3d">Tệp VRM 3D</option></select></label>
+      <form id="voice-settings">
+        <label>Thư mục model Whisper local <input id="whisper-path" maxlength="1024" placeholder="Ví dụ: D:\Whisper\small"></label>
+        <button type="submit">Lưu model giọng nói</button>
+      </form>
       <label>Micro<select id="microphone"><option value="">Thiết bị mặc định</option></select></label>
       <label class="toggle"><input type="checkbox" id="speak"> Đọc câu trả lời bằng giọng local</label>
       <label class="toggle"><input type="checkbox" id="startup"> Mở JARVIS khi đăng nhập Windows</label>

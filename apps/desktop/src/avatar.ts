@@ -87,6 +87,10 @@ export async function vrmAvatar(file: File, host: HTMLElement): Promise<AvatarAd
     if (document.hidden || host.offsetParent === null) return;
     const state = host.dataset.state;
     vrm.scene.rotation.y = Math.sin(time / 1850) * (state === 'thinking' ? 0.18 : 0.08);
+    const boundary = Number(host.dataset.speechBoundary);
+    const recentBoundary = Number.isFinite(boundary) && performance.now() - boundary < 110;
+    const mouth = state === 'speaking' ? (recentBoundary ? 0.48 : 0.10 + Math.abs(Math.sin(time / 87)) * 0.20) : 0;
+    vrm.expressionManager?.setValue('aa', mouth);
     vrm.update(elapsed);
     renderer.render(scene, camera);
   });

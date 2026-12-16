@@ -20,6 +20,7 @@ try {
     $dependencies = 'requirements.txt'
     $voiceOptions = @()
     if ($WithVoice) {
+        $env:JARVIS_TEST_VOICE_RUNTIME = '1'
         $dependencies = 'requirements-voice.txt'
         $voiceOptions = @('--collect-all', 'faster_whisper', '--collect-all', 'ctranslate2', '--collect-all', 'av')
     }
@@ -30,7 +31,7 @@ try {
     Assert-NativeSuccess 'Desktop icon'
 
     $target = Join-Path $native 'resources'
-    & $python -m PyInstaller --noconfirm --onedir --console --name jarvis-backend --paths $project --distpath $target --workpath .packaging/work --specpath .packaging @voiceOptions scripts/desktop-backend.py
+    & $python -m PyInstaller --noconfirm --onedir --console --name jarvis-backend --paths $project --add-data ("{0}:config" -f (Join-Path $project "config")) --distpath $target --workpath .packaging/work --specpath .packaging @voiceOptions scripts/desktop-backend.py
     Assert-NativeSuccess 'Bundling Python backend'
     $env:JARVIS_TEST_PACKAGED_BACKEND = Join-Path $target 'jarvis-backend/jarvis-backend.exe'
     try {
@@ -38,6 +39,7 @@ try {
         Assert-NativeSuccess 'Packaged backend smoke test'
     } finally {
         Remove-Item Env:JARVIS_TEST_PACKAGED_BACKEND
+        Remove-Item Env:JARVIS_TEST_VOICE_RUNTIME -ErrorAction SilentlyContinue
     }
 
     $config = @{ bundle = @{ resources = @{ 'resources/jarvis-backend/' = 'backend/' } } } | ConvertTo-Json -Depth 4

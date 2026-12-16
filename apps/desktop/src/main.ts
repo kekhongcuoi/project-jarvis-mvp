@@ -3,7 +3,7 @@ import type { AvatarAdapter } from './avatar';
 
 interface Reply<T> { ok: boolean; data: T; code?: string; message?: string }
 interface Message { role: 'user' | 'assistant'; content: string }
-interface Settings { presence: 'hybrid' | 'tray' | 'overlay'; avatar: 'none' | '2d' | '3d'; endpoint: string; model: string }
+interface Settings { presence: 'hybrid' | 'tray' | 'overlay'; avatar: 'none' | '2d' | '3d'; endpoint: string; model: string; stt_model: string }
 interface Health { backend: string; tools_enabled: boolean }
 interface Ollama { state: string; message: string; model: string }
 interface ChatEvent {
@@ -108,6 +108,12 @@ function renderHistory(history: Message[]): void {
   for (const item of history) message(item.role, item.content);
 }
 
+function applyAvatarPreference(mode: Settings['avatar']): void {
+  if (avatarMode.value === mode) return;
+  avatarMode.value = mode;
+  configureAvatar(mode);
+}
+
 function configureAvatar(mode: Settings['avatar']): void {
   avatarRequest++;
   modelLoaded?.dispose();
@@ -138,13 +144,12 @@ async function connect(): Promise<void> {
     presence.value = prefs.presence;
     element<HTMLInputElement>('ollama-endpoint').value = prefs.endpoint;
     element<HTMLInputElement>('ollama-model').value = prefs.model;
-    if (avatarMode.value !== prefs.avatar) {
-      avatarMode.value = prefs.avatar;
-      configureAvatar(prefs.avatar);
-    }
+    element<HTMLInputElement>('whisper-path').value = prefs.stt_model;
+    applyAvatarPreference(prefs.avatar);
     element<HTMLButtonElement>('diagnostics').disabled = !toolsAvailable;
     element<HTMLInputElement>('memory').disabled = !toolsAvailable;
     element<HTMLInputElement>('workflow-goal').disabled = !toolsAvailable;
+    element<HTMLInputElement>('tool-argument').disabled = !toolsAvailable;
     if (!isOverlay && toolsAvailable) await Promise.all([loadMemories(), loadTasks()]);
     await refreshOllama();
     feedback.textContent = '';
@@ -171,6 +176,12 @@ function readLocally(text: string): void {
   utterance.lang = voice.lang;
   utterance.onstart = () => { stopSpeech.hidden = false; viewState('Đang đọc', 'speaking'); };
   const clear = () => { stopSpeech.hidden = true; if (!pendingChat) viewState('Sẵn sàng', 'idle'); };
+  utterance.onboundary = () => {
+    modelView.dataset.speechBoundary = String(performance.now());
+    if (modelView.firstElementChild instanceof HTMLElement) {
+      modelView.firstElementChild.dataset.speechBoundary = modelView.dataset.speechBoundary;
+    }
+  };
   utterance.onend = clear;
   utterance.onerror = clear;
   speechSynthesis.speak(utterance);
@@ -414,6 +425,14 @@ element('provider-form').addEventListener('submit', event => {
     .then(() => { settingsFeedback.textContent = 'Đã lưu kết nối Ollama.'; })
     .catch(error => { settingsFeedback.textContent = messageOf(error); });
 });
+element('voice-settings').addEventListener('submit', event => {
+  event.preventDefault();
+  const input = element<HTMLInputElement>('whisper-path');
+  void api<Settings>('/settings', { stt_model: input.value }).then(prefs => {
+    input.value = prefs.stt_model;
+    settingsFeedback.textContent = 'Đã lưu thư mục model giọng nói.';
+  }).catch(error => { settingsFeedback.textContent = messageOf(error); });
+});
 presence.onchange = () => {
   void api<Settings>('/settings', { presence: presence.value }).then(async prefs => {
     await native('set_overlay', { visible: prefs.presence === 'overlay' });
@@ -481,6 +500,24 @@ element('workflow-form').addEventListener('submit', event => {
     await loadTasks();
   }).catch(report).finally(() => { button.disabled = false; });
 });
+const toolKind = element<HTMLSelectElement>('tool-kind');
+const toolArgument = element<HTMLInputElement>('tool-argument');
+toolKind.onchange = () => {
+  const hints: Record<string, string> = {
+    open_app: 'Ví dụ: notepad', web_search: 'Từ khóa gửi sang trình duyệt', read_document: 'Đường dẫn đầy đủ',
+  };
+  toolArgument.placeholder = hints[toolKind.value] ?? '';
+  toolArgument.value = '';
+};
+element('tool-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (!toolsAvailable || !toolArgument.value.trim()) return;
+  const result = element('tool-result');
+  result.textContent = '';
+  void api<{ result: unknown }>('/tools', { name: toolKind.value, argument: toolArgument.value })
+    .then(reply => { result.textContent = taskResult(reply.result); })
+    .catch(error => { result.textContent = messageOf(error); });
+});
 record.onclick = () => void startCapture().catch(report);
 cancelVoice.onclick = () => { voiceGeneration++; releaseCapture(); viewState('Đã hủy', 'idle'); };
 stopSpeech.onclick = () => { window.speechSynthesis?.cancel(); stopSpeech.hidden = true; };
@@ -489,6 +526,9 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) { voiceGeneration++; releaseCapture(); stopSpeech.click(); }
   else if (!pendingChat && backendReady) {
     void api<Message[]>('/history').then(renderHistory).catch(report);
+    if (isOverlay) {
+      void api<Settings>('/settings').then(prefs => applyAvatarPreference(prefs.avatar)).catch(report);
+    }
   }
 });
 window.addEventListener('pagehide', () => modelLoaded?.dispose());
@@ -496,5 +536,6 @@ send.disabled = true;
 if (isOverlay) {
   document.body.classList.add('overlay');
   element('open-main').hidden = false;
+  document.querySelector('.chat-header')?.after(avatarPanel);
 }
 void connect();

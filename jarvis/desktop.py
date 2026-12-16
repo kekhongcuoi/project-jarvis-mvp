@@ -16,7 +16,8 @@ from pathlib import Path
 from . import llm
 from .assistant import HISTORY_LIMIT, MAX_CHAT_CHARS, Assistant
 from .config import tools_enabled
-from .tools import system_info
+from .desktop_files import read_document
+from .tools import open_app, system_info, web_search
 from .voice import Transcriber, VoiceError
 
 LOGGER = logging.getLogger(__name__)
@@ -158,13 +159,16 @@ class DesktopCore:
         return {"cancellation_requested": True}
 
     def settings(self):
-        result = {"presence": "hybrid", "avatar": "none", "endpoint": llm.OLLAMA_URL, "model": llm.MODEL}
+        result = {
+            "presence": "hybrid", "avatar": "none", "endpoint": llm.OLLAMA_URL, "model": llm.MODEL,
+            "stt_model": os.environ.get("JARVIS_STT_MODEL_DIR", ""),
+        }
         with closing(self.connect()) as db:
             result.update(dict(db.execute("SELECT name, value FROM settings")))
         return result
 
     def update_settings(self, body):
-        if (not body or set(body) - {"presence", "avatar", "endpoint", "model"}
+        if (not body or set(body) - {"presence", "avatar", "endpoint", "model", "stt_model"}
                 or any(not isinstance(value, str) for value in body.values())
                 or ("presence" in body and body["presence"] not in MODES)
                 or ("avatar" in body and body["avatar"] not in AVATARS)):
@@ -179,7 +183,14 @@ class DesktopCore:
                 llm.loopback_endpoint()
         except llm.OllamaError as exc:
             raise ApiError(400, exc.code, str(exc)) from exc
-        body = {name: {"model": model, "endpoint": endpoint}.get(name, value) for name, value in body.items()}
+        stt_model = current["stt_model"].strip().strip('"')
+        path = Path(stt_model)
+        if "stt_model" in body and stt_model and (
+            len(stt_model) > 1024 or not path.is_absolute() or path.drive.startswith(chr(92) * 2) or not path.is_dir()
+        ):
+            raise ApiError(400, "invalid_stt_model", "Choose an existing local Whisper model folder.")
+        normalized = {"model": model, "endpoint": endpoint, "stt_model": stt_model}
+        body = {name: normalized.get(name, value) for name, value in body.items()}
         with closing(self.connect()) as db, db:
             db.executemany("INSERT OR REPLACE INTO settings(name, value) VALUES (?, ?)", body.items())
         return self.settings()
@@ -204,15 +215,25 @@ class DesktopCore:
 
     def run_tool(self, body):
         self.require_tools()
-        exact_fields(body, {"name"})
         name = text_field(body, "name", 40)
         registry = {
-            "system_info": system_info, "ollama_status": self.ollama_status, "memory_count": self.memory_count,
+            "system_info": (system_info, 0),
+            "ollama_status": (self.ollama_status, 0),
+            "memory_count": (self.memory_count, 0),
+            "open_app": (open_app, 64),
+            "web_search": (web_search, 256),
+            "read_document": (read_document, 4096),
         }
-        operation = registry.get(name)
-        if operation is None:
+        if name not in registry:
             raise ApiError(404, "unknown_tool", "Tool is not registered for the desktop.")
-        result = operation()
+        operation, limit = registry[name]
+        exact_fields(body, {"name", "argument"} if limit else {"name"})
+        try:
+            result = operation(text_field(body, "argument", limit)) if limit else operation()
+        except PermissionError as exc:
+            raise ApiError(403, "tool_denied", "Tool access was denied by the local policy.") from exc
+        except FileNotFoundError as exc:
+            raise ApiError(404, "tool_input_missing", "The local document or application was not found.") from exc
         LOGGER.info("Desktop tool completed: %s", name)
         return {"name": name, "result": result}
 
@@ -281,7 +302,7 @@ class DesktopCore:
     def transcribe(self, body):
         exact_fields(body, {"audio"})
         try:
-            return {"text": self.transcriber.transcribe(body["audio"])}
+            return {"text": self.transcriber.transcribe(body["audio"], self.settings()["stt_model"])}
         except VoiceError as exc:
             raise ApiError(422, "voice_unavailable", str(exc)) from exc
 
@@ -445,6 +466,12 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "invalid_json", "Request must be an object.")
         return value
 
+    @staticmethod
+    def health():
+        return {
+            "backend": "ready", "api_version": 1, "tools_enabled": tools_enabled(),
+        }
+
     def authenticate(self):
         if self.headers.get("Origin") is not None or not secrets.compare_digest(
             self.headers.get("Authorization", "").encode("utf-8"), self.server.authorization
@@ -495,7 +522,7 @@ class Handler(BaseHTTPRequestHandler):
             self.authenticate()
             core = self.server.core
             get = {
-                "/health": lambda: {"backend": "ready", "api_version": 1, "tools_enabled": tools_enabled()},
+                "/health": self.health,
                 "/ollama": core.ollama_status,
                 "/history": core.history,
                 "/settings": core.settings,
@@ -578,8 +605,17 @@ def main():
     if not directory or not Path(directory).is_absolute() or len(token) < 32:
         print("Start this backend from the JARVIS desktop shell.", file=sys.stderr)
         return 2
+    check_voice = os.environ.pop("JARVIS_TEST_VOICE_RUNTIME", "") == "1"
     with DesktopServer(DesktopCore(Path(directory)), token) as server:
         print(json.dumps({"port": server.server_port, "api_version": 1}), flush=True)
+        # Reserve stdout for the Rust startup handshake. Native audio libraries may print
+        # diagnostics directly to the file descriptor during optional initialization.
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+        if check_voice:
+            from faster_whisper import WhisperModel
+
+            if not callable(WhisperModel):
+                return 2
         server.serve_forever()
     return 0
 
