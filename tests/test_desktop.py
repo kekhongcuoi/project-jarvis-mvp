@@ -144,6 +144,35 @@ class DesktopTests(unittest.TestCase):
             ])
             self.assertEqual(editor.return_value.run.call_count, 1)
 
+    def test_delegated_notepad_action_grants_only_the_reviewed_workflow(self):
+        window = Window(1, 10, "notepad.exe", "Note", (0, 0, 800, 600), "Monitor", 1920, 1080, 96)
+        request = {"capture_id": "capture", "action": "delegated_append", "text": "Approved note"}
+        decision = "/approvals/editor/respond"
+        self.assertEqual(self.call("/settings", {"observation": "observe_only"})[0], 200)
+        self.assertEqual(self.call("/approvals/editor", request)[0], 403)
+        self.assertEqual(self.call("/settings", {"observation": "assist"})[0], 200)
+
+        with (patch.object(self.core.observer, "editor_target", return_value=(window, 10)) as target,
+              patch.object(self.core, "start_steps", return_value={"id": "task"}) as start):
+            self.assertEqual(self.call("/approvals/editor", request | {"action": "ensure_end"})[0], 400)
+            proposal = self.call("/approvals/editor", request)[1]["data"]
+            self.assertEqual(proposal["scope"], {
+                "mode": "delegated_scoped", "application": "notepad.exe", "duration_seconds": 15,
+            })
+            self.assertEqual(proposal["text"], "Approved note")
+            start.assert_not_called()
+            approval = {"token": proposal["token"], "approved": True}
+            self.assertEqual(self.call(decision, approval | {"text": "Different"})[0], 400)
+            self.assertEqual(self.call(decision, approval)[1]["data"], {"id": "task"})
+            steps = start.call_args.args[0]
+            self.assertEqual([(step.kind, step.text) for step in steps], [
+                ("ensure_end", ""), ("type_text", "Approved note"),
+            ])
+            self.assertEqual(start.call_args.kwargs, {"editor": (window, 10)})
+            target.assert_called_with("capture", consume=True)
+            self.assertEqual(self.call(decision, approval)[0], 409)
+            start.assert_called_once()
+
     def test_cli_memory_export_and_import(self):
         source = self.directory / "cli.sqlite3"
         output = self.directory / "memories.json"

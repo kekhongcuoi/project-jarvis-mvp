@@ -8,7 +8,10 @@ interface Settings {
   endpoint: string; model: string; stt_model: string;
   observation: 'off' | 'observe_only' | 'assist'; observation_excluded_apps: string;
 }
-interface EditorApproval { token: string; action: string; text: string; window: string }
+interface EditorApproval {
+  token: string; action: string; text: string; window: string;
+  scope?: { mode: 'delegated_scoped'; application: string; duration_seconds: number };
+}
 interface Observation {
   capture_id: string;
   native_editor: boolean;
@@ -383,6 +386,9 @@ function taskResult(value: unknown): string {
     if ('message' in value) return String(value.message);
     if ('state' in value && value.state === 'verified' && 'action' in value) {
       const action = String(value.action);
+      if (action === 'ensure_end' && 'moved' in value) {
+        return value.moved ? 'Đã đưa con trỏ về cuối' : 'Con trỏ đã ở cuối, bỏ qua bước di chuyển';
+      }
       return `Đã xác minh · ${editorLabels[action] ?? action}`;
     }
     if ('state' in value && value.state === 'failed' && 'code' in value) {
@@ -691,10 +697,11 @@ const editorLabels: Record<string, string> = {
   press_end: 'Đưa con trỏ về cuối văn bản',
   type_text: 'Thêm văn bản vào cuối',
   append_note: 'Chuyển con trỏ đến cuối, xác minh, rồi thêm văn bản',
+  delegated_append: 'Chỉ di chuyển con trỏ nếu cần, rồi thêm đoạn văn bản đã duyệt',
 };
 
 function actionNeedsText(action: string): boolean {
-  return action === 'type_text' || action === 'append_note';
+  return action === 'type_text' || action === 'append_note' || action === 'delegated_append';
 }
 
 editorAction.onchange = () => { editorText.hidden = !actionNeedsText(editorAction.value); };
@@ -725,7 +732,9 @@ editorForm.addEventListener('submit', event => {
   void (async () => {
     const approved = await api<EditorApproval>('/approvals/editor', { capture_id: capture, action, text });
     if (revision !== editorRevision) return;
-    element('editor-approval-target').textContent = approved.window;
+    element('editor-approval-target').textContent = approved.scope
+      ? `${approved.window} · ${approved.scope.application} · tối đa ${approved.scope.duration_seconds} giây`
+      : approved.window;
     element('editor-approval-preview').textContent =
       `${editorLabels[approved.action] ?? ''}${actionNeedsText(approved.action) ? ` · ${approved.text}` : ''}`;
     element('editor-approval-impact').textContent = actionNeedsText(approved.action)

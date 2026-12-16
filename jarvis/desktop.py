@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import llm
 from .assistant import HISTORY_LIMIT, MAX_CHAT_CHARS, Assistant
-from .computer_input import INPUT_APP, EditorAction, WindowsEditor
+from .computer_input import EDITOR_WORKFLOW_SECONDS, INPUT_APP, EditorAction, WindowsEditor
 from .computer_use import ComputerObserver, ObservationError, normalize_exclusions
 from .config import tools_enabled
 from .desktop_files import read_document
@@ -298,8 +298,9 @@ class DesktopCore:
         exact_fields(body, {"capture_id", "action", "text"})
         capture_id = text_field(body, "capture_id", 24)
         kind = body["action"]
-        if kind == "append_note":
-            steps = (EditorAction("press_end"), EditorAction.parse("type_text", body["text"]))
+        if kind in ("append_note", "delegated_append"):
+            caret = "ensure_end" if kind == "delegated_append" else "press_end"
+            steps = (EditorAction(caret), EditorAction.parse("type_text", body["text"]))
         else:
             steps = (EditorAction.parse(kind, body["text"]),)
         with self.approval_lock:
@@ -311,10 +312,16 @@ class DesktopCore:
             token = secrets.token_urlsafe(24)
             self.editor_approval = (token, deadline, capture_id, steps)
         LOGGER.info("Desktop editor action proposed: %s", kind)
-        return {
+        proposal = {
             "token": token, "expires_in": 25, "action": kind, "text": steps[-1].text,
             "window": window.title or window.executable,
         }
+        if kind == "delegated_append":
+            proposal["scope"] = {
+                "mode": "delegated_scoped", "application": INPUT_APP,
+                "duration_seconds": EDITOR_WORKFLOW_SECONDS,
+            }
+        return proposal
 
     def respond_editor_action(self, body):
         exact_fields(body, {"token", "approved"})
@@ -557,7 +564,7 @@ class DesktopCore:
     def execute_task(self, identifier, stop, steps, editor=None):
         results = []
         status = "completed"
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + EDITOR_WORKFLOW_SECONDS
 
         def update(state):
             with closing(self.connect()) as db, db:
@@ -574,10 +581,8 @@ class DesktopCore:
                     results.append(self.run_tool({"name": step}))
                 else:
                     self.require_editor_scope()
-                    if time.monotonic() >= deadline:
-                        raise ObservationError(408, "workflow_timeout", "The editor workflow deadline expired.")
                     window, handle = editor
-                    result = WindowsEditor(window, handle, stop).run(step)
+                    result = WindowsEditor(window, handle, stop, deadline=deadline).run(step)
                     results.append({"name": step.kind, "result": result})
                 update("running")
             if stop.is_set():

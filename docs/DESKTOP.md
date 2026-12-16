@@ -40,6 +40,8 @@ This increment supports a single control-scoped click, movement of the caret to 
 
 Choose **Workflow: chuyển con trỏ rồi thêm văn bản** after observing Notepad. Review the exact text and approve once for the two listed steps. The existing task runner verifies the caret before it attempts to append, then verifies the complete edit. It stops when the target, focus, permission or postcondition fails. Follow the task in **Chẩn đoán**, or stop it with either **Dừng** in task history or **Dừng điều khiển**. Task history records step results and failure codes without the text entered in Notepad.
 
+For scoped delegation, choose **Ủy quyền: tự chọn bước để thêm văn bản**. The approval binds one captured Notepad window and the exact text. JARVIS checks whether the caret is already at the end and only moves it if needed. The run expires after 15 seconds and stops on loss of focus, revocation, or failed verification. The permission is consumed on use and never persists as a setting.
+
 ## Optional voice and avatar
 
 - For push-to-talk, install `requirements-voice.txt` into the same Python environment and choose an existing local faster-whisper model folder under **Thư mục model Whisper local** in settings. Click **Micro** to record, **Kết thúc thu** to transcribe, or **Hủy thu** to discard. Recording stops after 15 seconds. Edit the transcript before sending it.

@@ -1,6 +1,7 @@
 """Supervised input for one identified native Notepad editor."""
 
 import ctypes
+import time
 from ctypes import wintypes
 from dataclasses import dataclass, replace
 
@@ -9,6 +10,7 @@ from .computer_use import ObservationError, WindowsObserver
 MAX_EDIT_UNITS = 4096
 MAX_INSERT_UNITS = 128
 INPUT_APP = "notepad.exe"
+EDITOR_WORKFLOW_SECONDS = 15
 
 
 @dataclass(frozen=True)
@@ -38,11 +40,12 @@ class GuiThreadInfo(ctypes.Structure):
 
 
 class WindowsEditor:
-    def __init__(self, window, editor_handle, stop):
+    def __init__(self, window, editor_handle, stop, deadline=None):
         self.observer = WindowsObserver()
         self.window = window
         self.editor_handle = editor_handle
         self.stop = stop
+        self.deadline = deadline
         signatures = {
             "GetAncestor": (wintypes.HWND, (wintypes.HWND, wintypes.UINT)),
             "GetClassNameW": (ctypes.c_int, (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)),
@@ -65,9 +68,14 @@ class WindowsEditor:
     def user32(self):
         return self.observer.user32
 
-    def require_target(self, focused, allow_title_change=False):
+    def require_active_scope(self):
         if self.stop.is_set():
-            raise ObservationError(409, "action_stopped", "The supervised action was stopped.")
+            raise ObservationError(409, "action_stopped", "The editor action was stopped.")
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise ObservationError(408, "workflow_timeout", "The editor workflow deadline expired.")
+
+    def require_target(self, focused, allow_title_change=False):
+        self.require_active_scope()
         current = self.observer.active_window(self.window.executable)
         if allow_title_change:
             current = replace(current, title=self.window.title)
@@ -91,8 +99,8 @@ class WindowsEditor:
                 raise ObservationError(409, "focus_lost", "Focus the observed Notepad editor before sending keys.")
 
     def message(self, message, wparam=0, lparam=0):
-        if message != 0x202 and self.stop.is_set():
-            raise ObservationError(409, "action_stopped", "The supervised action was stopped.")
+        if message != 0x202:  # Allow mouse-up cleanup if a click is interrupted.
+            self.require_active_scope()
         reply = ctypes.c_size_t()
         # Abort for hung windows and avoid waiting on the target indefinitely.
         if not self.user32.SendMessageTimeoutW(
@@ -128,23 +136,31 @@ class WindowsEditor:
             return self.click_editor()
         before = self.text()
         end = len(before.encode("utf-16-le")) // 2
-        if action.kind == "press_end":
-            # Move to the document end using a control-scoped caret operation.
+        result = {"state": "verified", "action": action.kind}
+        if action.kind in ("press_end", "ensure_end"):
             self.require_target(focused=True)
-            self.message(0xB1, end, end)  # EM_SETSEL
+            move = action.kind == "press_end" or self.selection() != (end, end)
+            if move:
+                self.message(0xB1, end, end)  # EM_SETSEL
             if self.selection() != (end, end) or self.text() != before:
                 raise ObservationError(422, "verification_failed", "The caret position could not be verified.")
-        else:
+            if action.kind == "ensure_end":
+                result["moved"] = move
+        elif action.kind == "type_text":
             insert_units = len(action.text.encode("utf-16-le")) // 2
             if self.selection() != (end, end) or end + insert_units > MAX_EDIT_UNITS:
                 raise ObservationError(409, "editor_selection", "Put the caret at the end without selecting text.")
             text = ctypes.create_unicode_buffer(action.text, insert_units + 1)
             self.require_target(focused=True)
+            if self.text() != before or self.selection() != (end, end):
+                raise ObservationError(409, "editor_changed", "The document changed before insertion.")
             self.message(0xC2, 1, ctypes.addressof(text))  # EM_REPLACESEL, with undo enabled
             if self.text() != before + action.text:
                 raise ObservationError(422, "verification_failed", "Could not verify the inserted text.")
+        else:
+            raise ObservationError(400, "editor_denied", "Choose an available editor action.")
         self.require_target(focused=True, allow_title_change=action.kind == "type_text")
-        return {"state": "verified", "action": action.kind}
+        return result
 
     def click_editor(self):
         rectangle = wintypes.RECT()
