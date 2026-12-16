@@ -107,6 +107,8 @@ body.overlay .chat { height: calc(100dvh - 80px); min-height: 340px; }
 .avatar-view > .avatar-view { width: 100%; }
 
 .panel .tool-form { display: grid; }
+.panel .memory-import-form { display: grid; margin-top: 8px; }
+.memory-import-form input { width: 100%; }
 #tool-result { font: inherit; max-height: 180px; overflow: auto; white-space: pre-wrap; margin-bottom: 0; }
 #tool-result:empty { display: none; }
 
