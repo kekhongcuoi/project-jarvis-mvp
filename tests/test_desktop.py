@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from jarvis import llm
-from jarvis.computer_use import Window
+from jarvis.computer_use import ObservationError, Window
 from jarvis.desktop import DesktopCore, DesktopServer
 from jarvis.memory import Memory
 from jarvis.memory_transfer import export_memories
@@ -104,6 +104,45 @@ class DesktopTests(unittest.TestCase):
                 self.call("/approvals/editor/respond", {"token": proposal["token"], "approved": True})[0], 409,
             )
             self.assertEqual(editor.call_count, 1)
+
+    def test_editor_workflow_uses_verified_checkpoints_and_shared_history(self):
+        window = Window(1, 10, "notepad.exe", "Editor", (0, 0, 800, 600), "Monitor", 1920, 1080, 96)
+        request = {"capture_id": "capture", "action": "append_note", "text": "Transient text"}
+        self.assertEqual(self.call("/settings", {"observation": "assist"})[0], 200)
+
+        def await_task(identifier):
+            for _ in range(100):
+                entry = next(row for row in self.call("/tasks")[1]["data"] if row["id"] == identifier)
+                if entry["status"] != "running":
+                    return entry
+                time.sleep(0.02)
+            self.fail("The editor workflow did not reach a terminal state.")
+
+        def start():
+            proposal = self.call("/approvals/editor", request)[1]["data"]
+            return self.call("/approvals/editor/respond", {"token": proposal["token"], "approved": True})[1]["data"]["id"]
+
+        with (patch.object(self.core.observer, "editor_target", return_value=(window, 10)),
+              patch("jarvis.desktop.WindowsEditor") as editor):
+            editor.return_value.run.side_effect = lambda action: {"state": "verified", "action": action.kind}
+            result = await_task(start())
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual([step["name"] for step in result["results"]], ["press_end", "type_text"])
+            self.assertNotIn("Transient text", json.dumps(result))
+            self.assertEqual(editor.return_value.run.call_args_list[1].args[0].text, "Transient text")
+            # Wait for the runner's approval-slot cleanup before a second workflow.
+            for _ in range(100):
+                if self.core.active_editor_action is None:
+                    break
+                time.sleep(0.01)
+            editor.return_value.run.reset_mock()
+            editor.return_value.run.side_effect = ObservationError(409, "focus_lost", "Editor lost focus.")
+            result = await_task(start())
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["results"], [
+                {"name": "press_end", "result": {"state": "failed", "code": "focus_lost"}},
+            ])
+            self.assertEqual(editor.return_value.run.call_count, 1)
 
     def test_cli_memory_export_and_import(self):
         source = self.directory / "cli.sqlite3"
