@@ -32,6 +32,13 @@ try {
     $target = Join-Path $native 'resources'
     & $python -m PyInstaller --noconfirm --onedir --console --name jarvis-backend --paths $project --distpath $target --workpath .packaging/work --specpath .packaging @voiceOptions scripts/desktop-backend.py
     Assert-NativeSuccess 'Bundling Python backend'
+    $env:JARVIS_TEST_PACKAGED_BACKEND = Join-Path $target 'jarvis-backend/jarvis-backend.exe'
+    try {
+        & $python -m unittest discover -s tests -p test_desktop.py -k BackendProcessTests
+        Assert-NativeSuccess 'Packaged backend smoke test'
+    } finally {
+        Remove-Item Env:JARVIS_TEST_PACKAGED_BACKEND
+    }
 
     $config = @{ bundle = @{ resources = @{ 'resources/jarvis-backend/' = 'backend/' } } } | ConvertTo-Json -Depth 4
     $configPath = Join-Path $native 'tauri.package.json'

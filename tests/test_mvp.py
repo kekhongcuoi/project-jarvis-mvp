@@ -245,6 +245,16 @@ class OllamaTests(unittest.TestCase):
             llm.chat([])
         self.assertEqual(caught.exception.code, llm.OllamaErrorCode.TIMEOUT)
 
+    @patch("jarvis.llm.MODEL", "example")
+    @patch("jarvis.llm.build_opener")
+    def test_ollama_provider_streams_ndjson(self, build):
+        tags = b'{"models":[{"name":"example:latest"}]}'
+        data = b'{"message":{"content":"Hello "},"done":false}\n{"message":{"content":"world"},"done":true}\n'
+        opener = build.return_value
+        opener.open.side_effect = [io.BytesIO(tags), io.BytesIO(data)]
+        self.assertEqual(list(llm.stream_chat([], lambda: False)), ["Hello ", "world"])
+        self.assertTrue(json.loads(opener.open.call_args.args[0].data)["stream"])
+
     @patch("jarvis.llm.build_opener")
     def test_response_is_bounded(self, build):
         build.return_value.open.return_value = io.BytesIO(b" " * (llm.MAX_RESPONSE_BYTES + 1))

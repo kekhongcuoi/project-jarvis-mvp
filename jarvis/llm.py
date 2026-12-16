@@ -70,19 +70,14 @@ def loopback_endpoint():
     return endpoint
 
 
-def request_json(endpoint, timeout, payload=None):
+@contextmanager
+def ollama_response(endpoint, timeout, payload=None):
     base_url = loopback_endpoint()
     body = json.dumps(payload).encode("utf-8") if payload is not None else None
     request = Request(base_url + endpoint, data=body, headers={"Content-Type": "application/json"})
     try:
         with build_opener(ProxyHandler({}), NoRedirects()).open(request, timeout=timeout) as response:
-            data = response.read(MAX_RESPONSE_BYTES + 1)
-            if len(data) > MAX_RESPONSE_BYTES:
-                raise OllamaError(
-                    OllamaErrorCode.INVALID_RESPONSE,
-                    f"Ollama at {base_url} returned a response larger than 2 MiB.",
-                )
-            return json.loads(data)
+            yield response
     except HTTPError as exc:
         with exc:
             raise OllamaError(
@@ -108,6 +103,15 @@ def request_json(endpoint, timeout, payload=None):
         raise OllamaError(
             OllamaErrorCode.INVALID_RESPONSE, f"Ollama at {base_url} returned an invalid HTTP/JSON response.",
         ) from exc
+
+
+
+def request_json(endpoint, timeout, payload=None):
+    with ollama_response(endpoint, timeout, payload) as response:
+        data = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(data) > MAX_RESPONSE_BYTES:
+            raise OllamaError(OllamaErrorCode.INVALID_RESPONSE, "Ollama response exceeded 2 MiB.")
+        return json.loads(data)
 
 
 def model_tag(name):
@@ -165,3 +169,36 @@ def chat(history):
             OllamaErrorCode.INVALID_RESPONSE, f"Ollama at {endpoint} returned an empty or invalid chat response.",
         )
     return content.strip()
+
+
+def stream_chat(history, cancelled):
+    """Yield text fragments from a bounded local Ollama NDJSON response."""
+    _endpoint, model = active_settings()
+    check_model()
+    payload = {
+        "model": model,
+        "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *history],
+        "stream": True,
+    }
+    if cancelled():
+        return
+    received = 0
+    with ollama_response("/api/chat", timeout=120, payload=payload) as response:
+        while not cancelled():
+            line = response.readline(MAX_RESPONSE_BYTES + 1)
+            received += len(line)
+            if cancelled():
+                return
+            if not line or received > MAX_RESPONSE_BYTES:
+                break
+            item = json.loads(line)
+            if not isinstance(item, dict) or "error" in item:
+                break
+            message = item.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if isinstance(content, str) and content:
+                yield content
+            if item.get("done") is True:
+                return
+    if not cancelled():
+        raise OllamaError(OllamaErrorCode.INVALID_RESPONSE, "Ollama did not complete the bounded chat stream.")
