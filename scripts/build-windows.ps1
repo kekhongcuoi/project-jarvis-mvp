@@ -30,7 +30,7 @@ try {
     Assert-NativeSuccess 'Desktop icon'
 
     $target = Join-Path $native 'resources'
-    & $python -m PyInstaller --noconfirm --onedir --console --name jarvis-backend --paths $project --distpath $target --workpath .packaging/work --specpath .packaging @voiceOptions scripts/desktop-backend.py
+    & $python -m PyInstaller --noconfirm --onedir --console --name jarvis-backend --paths $project --add-data ("{0}:config" -f (Join-Path $project "config")) --distpath $target --workpath .packaging/work --specpath .packaging @voiceOptions scripts/desktop-backend.py
     Assert-NativeSuccess 'Bundling Python backend'
     $env:JARVIS_TEST_PACKAGED_BACKEND = Join-Path $target 'jarvis-backend/jarvis-backend.exe'
     try {
