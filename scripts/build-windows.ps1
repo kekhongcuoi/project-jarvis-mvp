@@ -20,6 +20,7 @@ try {
     $dependencies = 'requirements.txt'
     $voiceOptions = @()
     if ($WithVoice) {
+        $env:JARVIS_TEST_VOICE_RUNTIME = '1'
         $dependencies = 'requirements-voice.txt'
         $voiceOptions = @('--collect-all', 'faster_whisper', '--collect-all', 'ctranslate2', '--collect-all', 'av')
     }
@@ -38,6 +39,7 @@ try {
         Assert-NativeSuccess 'Packaged backend smoke test'
     } finally {
         Remove-Item Env:JARVIS_TEST_PACKAGED_BACKEND
+        Remove-Item Env:JARVIS_TEST_VOICE_RUNTIME -ErrorAction SilentlyContinue
     }
 
     $config = @{ bundle = @{ resources = @{ 'resources/jarvis-backend/' = 'backend/' } } } | ConvertTo-Json -Depth 4
