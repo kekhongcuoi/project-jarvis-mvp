@@ -103,7 +103,7 @@ body.overlay .chat { height: calc(100dvh - 80px); min-height: 340px; }
   main { grid-template-columns: minmax(0, 1fr); }
   .chat { height: 65dvh; min-height: 390px; }
 }
-#provider-form button { margin-top: 8px; }
+#provider-form button, #voice-settings button { margin-top: 8px; }
 .avatar-view > .avatar-view { width: 100%; }
 
 .panel .tool-form { display: grid; }
