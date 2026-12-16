@@ -29,6 +29,8 @@ const BACKEND_ROUTES: &[(&str, &str)] = &[
     ("POST", "/tools"),
     ("GET", "/memories"),
     ("POST", "/memories"),
+    ("POST", "/memories/import"),
+    ("POST", "/memories/page"),
     ("POST", "/approvals/memory"),
     ("POST", "/approvals/respond"),
     ("GET", "/tasks"),
