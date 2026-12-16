@@ -220,6 +220,17 @@ class DesktopTests(unittest.TestCase):
             {"name": "memory_count", "result": {"message": "0 saved memories."}},
         ])
 
+    def test_voice_settings_use_explicit_local_folder(self):
+        self.assertEqual(self.call("/settings", {"stt_model": "relative-folder"})[0], 400)
+        model = self.directory / "whisper"
+        model.mkdir()
+        response = self.call("/settings", {"stt_model": str(model)})
+        self.assertEqual(response[1]["data"]["stt_model"], str(model))
+        with patch.object(self.core.transcriber, "transcribe", return_value="Xin chào") as transcribe:
+            self.assertEqual(self.call("/voice/transcribe", {"audio": "mock"})[1]["data"]["text"], "Xin chào")
+            transcribe.assert_called_once_with("mock", str(model))
+        self.assertEqual(self.call("/settings", {"stt_model": ""})[0], 200)
+
     def test_voice_refuses_unsupported_input_without_loading_a_model(self):
         self.assertEqual(self.call("/voice/transcribe", {"audio": "aGVsbG8="})[0], 422)
         with self.assertRaises(VoiceError):
