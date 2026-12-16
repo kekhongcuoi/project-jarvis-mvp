@@ -30,6 +30,12 @@ Observation starts disabled. The exclusion list accepts comma-separated executab
 .\.venv\Scripts\python.exe -m pip install -r requirements-computer-use.txt
 ```
 
+## Supervised Notepad input
+
+Enable **Cho phép xác nhận từng thao tác Notepad** in **Cài đặt**. Observe an active `notepad.exe` window with one native editor and select an action under **Thao tác trong Notepad**. After checking the target and exact text in the approval dialog, select **Cho phép một lần** and return to Notepad within three seconds. JARVIS checks the original window and editor before sending an action, then checks the result. Observe again before another action. Use **Dừng điều khiển** to stop a pending action. A verified change in an open document can be undone in Notepad.
+
+This increment supports a single control-scoped click, movement of the caret to the document end, and appending printable text at the end of a document. The browser, other applications and editors exposed through unsupported controls provide no supervised input option here.
+
 ## Optional voice and avatar
 
 - For push-to-talk, install `requirements-voice.txt` into the same Python environment and choose an existing local faster-whisper model folder under **Thư mục model Whisper local** in settings. Click **Micro** to record, **Kết thúc thu** to transcribe, or **Hủy thu** to discard. Recording stops after 15 seconds. Edit the transcript before sending it.

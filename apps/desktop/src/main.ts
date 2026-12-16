@@ -6,9 +6,12 @@ interface Message { role: 'user' | 'assistant'; content: string }
 interface Settings {
   presence: 'hybrid' | 'tray' | 'overlay'; avatar: 'none' | '2d' | '3d';
   endpoint: string; model: string; stt_model: string;
-  observation: 'off' | 'observe_only'; observation_excluded_apps: string;
+  observation: 'off' | 'observe_only' | 'assist'; observation_excluded_apps: string;
 }
+interface EditorApproval { token: string; action: string; text: string; window: string }
 interface Observation {
+  capture_id: string;
+  native_editor: boolean;
   active_window: { title: string; executable: string; dpi: number };
   monitor_id: string; screen_width: number; screen_height: number;
   image: { mime: string; base64: string };
@@ -80,6 +83,17 @@ const observationImage = element<HTMLImageElement>('observation-image');
 const observationControls = element('observation-controls');
 const clearObservation = element<HTMLButtonElement>('clear-observation');
 let observationRevision = 0;
+const editorEnabled = element<HTMLInputElement>('editor-enabled');
+const editorForm = element('editor-input-form');
+const editorAction = element<HTMLSelectElement>('editor-action');
+const editorText = element<HTMLInputElement>('editor-text');
+const editorApproval = element<HTMLDialogElement>('editor-approval');
+const editorResult = element('editor-result');
+const stopEditorAction = element<HTMLButtonElement>('stop-editor-action');
+let editorCapture: string | null = null;
+let editorRevision = 0;
+let editorPending = false;
+let editorAllowed = false;
 
 let modelLoaded: AvatarAdapter | null = null;
 let avatarRequest = 0;
@@ -548,6 +562,8 @@ startup.onchange = () => {
 };
 function resetObservation(): void {
   observationRevision++;
+  editorCapture = null;
+  editorForm.hidden = true;
   observationStatus.textContent = '';
   observationImage.removeAttribute('src');
   observationImage.hidden = true;
@@ -557,18 +573,22 @@ function resetObservation(): void {
 }
 
 function setObservationSettings(prefs: Settings): void {
-  observationEnabled.checked = prefs.observation === 'observe_only';
+  observationEnabled.checked = prefs.observation !== 'off';
+  editorEnabled.checked = prefs.observation === 'assist';
+  editorAllowed = editorEnabled.checked;
+  stopEditorAction.hidden = isOverlay || !toolsAvailable || !editorAllowed;
   observationExclusions.value = prefs.observation_excluded_apps;
   observationPanel.hidden = isOverlay || !toolsAvailable || !observationEnabled.checked;
   resetObservation();
 }
 
 element('observation-settings').hidden = isOverlay;
+editorEnabled.onchange = () => { if (editorEnabled.checked) observationEnabled.checked = true; };
 element('observation-settings').addEventListener('submit', event => {
   event.preventDefault();
   resetObservation();
   void api<Settings>('/settings', {
-    observation: observationEnabled.checked ? 'observe_only' : 'off',
+    observation: !observationEnabled.checked ? 'off' : editorEnabled.checked ? 'assist' : 'observe_only',
     observation_excluded_apps: observationExclusions.value,
   }).then(prefs => {
     setObservationSettings(prefs);
@@ -595,6 +615,9 @@ element('observation-form').addEventListener('submit', event => {
       .then(({ result }) => {
         if (revision !== observationRevision) return;
         const target = result.active_window;
+        editorCapture = editorAllowed && result.native_editor && target.executable === 'notepad.exe'
+          ? result.capture_id : null;
+        editorForm.hidden = !editorCapture;
         const details = result.uia_status === 'unavailable' ? ' · UI Automation không khả dụng'
           : result.uia_status === 'limited' ? ' · Danh sách điều khiển được giới hạn' : '';
         observationStatus.textContent = `${target.title || target.executable} · ${result.monitor_id} · ${result.screen_width} × ${result.screen_height}${details}`;
@@ -620,6 +643,69 @@ element('observation-form').addEventListener('submit', event => {
       });
   }, 3000);
 });
+const editorLabels: Record<string, string> = {
+  click: 'Bấm một lần vào ô soạn thảo',
+  press_end: 'Đưa con trỏ về cuối văn bản',
+  type_text: 'Thêm văn bản vào cuối',
+};
+
+editorAction.onchange = () => { editorText.hidden = editorAction.value !== 'type_text'; };
+stopEditorAction.onclick = () => {
+  editorRevision++;
+  editorPending = false;
+  editorCapture = null;
+  editorForm.hidden = true;
+  editorText.value = '';
+  if (editorApproval.open) editorApproval.close('cancel');
+  void api('/computer-use/stop', {}).then(() => {
+    editorResult.textContent = 'Đã yêu cầu dừng. Hãy quan sát lại trước khi tiếp tục.';
+  }).catch(error => { editorResult.textContent = messageOf(error); });
+};
+
+editorForm.addEventListener('submit', event => {
+  event.preventDefault();
+  if (!editorCapture || !editorAllowed || editorPending) return;
+  const action = editorAction.value;
+  const text = action === 'type_text' ? editorText.value : '';
+  const capture = editorCapture;
+  const revision = ++editorRevision;
+  editorPending = true;
+  editorResult.textContent = '';
+  void (async () => {
+    const approved = await api<EditorApproval>('/approvals/editor', { capture_id: capture, action, text });
+    if (revision !== editorRevision) return;
+    element('editor-approval-target').textContent = approved.window;
+    element('editor-approval-preview').textContent =
+      approved.action === 'type_text' ? `Thêm đúng đoạn văn bản: ${approved.text}` : editorLabels[approved.action] ?? '';
+    element('editor-approval-impact').textContent = approved.action === 'type_text'
+      ? 'Sửa văn bản đang mở. Có thể hoàn tác trong Notepad. JARVIS sẽ không lưu tệp.'
+      : 'Chỉ thay đổi vị trí con trỏ hoặc vùng chọn trong Notepad.';
+    editorApproval.returnValue = 'cancel';
+    editorApproval.showModal();
+    await new Promise<void>(resolve => editorApproval.addEventListener('close', () => resolve(), { once: true }));
+    element('editor-approval-preview').textContent = '';
+    if (revision !== editorRevision) return;
+    if (editorApproval.returnValue !== 'approve') {
+      await api('/approvals/editor/respond', { token: approved.token, approved: false });
+      editorResult.textContent = 'Đã từ chối thao tác.';
+      return;
+    }
+    editorText.value = '';
+    editorCapture = null;
+    editorForm.hidden = true;
+    editorResult.textContent = 'Chuyển về Notepad trong 3 giây.';
+    await new Promise(resolve => window.setTimeout(resolve, 3000));
+    if (revision !== editorRevision) return;
+    editorResult.textContent = 'Đang thao tác và xác minh…';
+    await api('/approvals/editor/respond', { token: approved.token, approved: true });
+    if (revision === editorRevision) editorResult.textContent = 'Đã xác minh thao tác. Quan sát lại để tiếp tục.';
+  })().catch(error => {
+    if (revision === editorRevision) editorResult.textContent = messageOf(error);
+  }).finally(() => {
+    if (revision === editorRevision) editorPending = false;
+  });
+});
+
 element('memory-form').addEventListener('submit', event => {
   event.preventDefault();
   const input = element<HTMLInputElement>('memory');

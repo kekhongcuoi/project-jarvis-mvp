@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from jarvis.computer_input import EditorAction, WindowsEditor
 from jarvis.computer_use import (
     ComputerObserver,
     ObservationError,
@@ -55,7 +56,7 @@ class ComputerUseTests(unittest.TestCase):
             finally:
                 release.set()
                 thread.join(5)
-            self.assertEqual(outcomes, [{"executable": "notepad.exe"}])
+            self.assertEqual(outcomes, [{"executable": "notepad.exe", "native_editor": False}])
 
     def test_rejects_focus_changes_before_or_after_capture(self):
         target = Window(1, 10, "notepad.exe", "Expected", (0, 0, 800, 600), "Monitor2", 1920, 1080, 144)
@@ -87,7 +88,7 @@ class ComputerUseTests(unittest.TestCase):
             return SimpleNamespace(
                 CurrentProcessId=pid, CurrentIsOffscreen=False, CurrentIsPassword=False,
                 CurrentControlType=kind, CurrentBoundingRectangle=box, CurrentName=name,
-                CurrentIsEnabled=True, CurrentHasKeyboardFocus=False,
+                CurrentIsEnabled=True, CurrentHasKeyboardFocus=False, CurrentNativeWindowHandle=42,
             )
 
         edit = control(50004, 10, "Confidential editor contents")
@@ -99,6 +100,12 @@ class ComputerUseTests(unittest.TestCase):
         records, status = read_controls(walker, edit, 10)
         self.assertEqual(status, "available")
         self.assertEqual([(record["type"], record["name"]) for record in records], [("edit", ""), ("button", "Open")])
+
+    def test_editor_schema_rejects_shortcuts_newlines_and_unknown_actions(self):
+        for kind, text in (("shell", ""), ("type_text", "hello\n"), ("click", "unapproved"), ("type_text", "a" * 129)):
+            with self.subTest(kind=kind, text=text), self.assertRaises(ValueError):
+                EditorAction.parse(kind, text)
+        self.assertEqual(EditorAction.parse("type_text", "Xin chào 🌱").text, "Xin chào 🌱")
 
     @unittest.skipUnless(sys.platform == "win32", "Requires Windows")
     def test_windows_observer_binds_native_apis(self):
@@ -144,14 +151,33 @@ class ComputerUseTests(unittest.TestCase):
         create_window.restype = wintypes.HWND
         button = create_window(0, "Button", "Fixture button", 0x50010000, 12, 12, 140, 35, hwnd, None, None, None)
         self.assertTrue(button)
+        edit = create_window(0, "Edit", "Initial", 0x50810000, 12, 55, 200, 35, hwnd, None, None, None)
+        self.assertTrue(edit)
+        observer = ComputerObserver()
 
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            result = executor.submit(ComputerObserver().capture, Path(sys.executable).name, "")
+        def pump(result):
             deadline = time.monotonic() + 10
             while not result.done() and time.monotonic() < deadline:
                 root.update()
                 time.sleep(0.02)
-            snapshot = result.result(timeout=1)
+            return result.result(timeout=1)
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            snapshot = pump(executor.submit(observer.capture, Path(sys.executable).name, ""))
+            window, target = observer.editor_target(snapshot["capture_id"], consume=True)
+            self.assertEqual(target, edit)
+            native.user32.SetFocus.argtypes = (wintypes.HWND,)
+            native.user32.SetFocus.restype = wintypes.HWND
+            native.user32.SetFocus(edit)
+            stop = threading.Event()
+            runner = WindowsEditor(window, target, stop)
+            self.assertEqual(pump(executor.submit(runner.run, EditorAction("press_end")))["state"], "verified")
+            action = EditorAction("type_text", " Xin chào")
+            self.assertEqual(pump(executor.submit(runner.run, action))["state"], "verified")
+            stop.set()
+            with self.assertRaises(ObservationError) as error:
+                pump(executor.submit(runner.run, action))
+            self.assertEqual(error.exception.code, "action_stopped")
         self.assertEqual(snapshot["active_window"]["title"], root.title())
         self.assertGreater(snapshot["screen_width"], 0)
         self.assertGreater(snapshot["active_window"]["dpi"], 0)

@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from jarvis import llm
+from jarvis.computer_use import Window
 from jarvis.desktop import DesktopCore, DesktopServer
 from jarvis.memory import Memory
 from jarvis.memory_transfer import export_memories
@@ -57,7 +58,7 @@ class DesktopTests(unittest.TestCase):
         request = {"name": "observe_window", "argument": "notepad.exe"}
         self.assertEqual(self.call("/tools", request, token=False)[0], 401)
         self.assertEqual(self.call("/tools", request)[1]["code"], "observation_disabled")
-        self.assertEqual(self.call("/settings", {"observation": "assist"})[0], 400)
+        self.assertEqual(self.call("/settings", {"observation": "delegated"})[0], 400)
         self.assertEqual(self.call("/settings", {"observation": "observe_only"})[0], 200)
         self.assertEqual(
             self.call("/settings", {"observation_excluded_apps": "Chrome.exe"})[1]["data"][
@@ -73,6 +74,36 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(self.call("/tools", request)[1]["code"], "tools_disabled")
         with patch("jarvis.desktop.llm.chat", return_value='{"steps":["observe_window"]}'):
             self.assertEqual(self.call("/tasks/plan", {"goal": "Observe"})[0], 422)
+
+    def test_editor_approval_is_scoped_revocable_and_single_use(self):
+        window = Window(1, 10, "notepad.exe", "Confirmed editor", (0, 0, 800, 600), "Monitor", 1920, 1080, 96)
+        request = {"capture_id": "capture", "action": "type_text", "text": "Xin chào"}
+        self.assertEqual(self.call("/approvals/editor", request, token=False)[0], 401)
+        self.assertEqual(self.call("/approvals/editor", request)[1]["code"], "editor_denied")
+        self.assertEqual(self.call("/settings", {"observation": "assist"})[0], 200)
+        with (patch.object(self.core.observer, "editor_target", return_value=(window, 10)) as target,
+              patch("jarvis.desktop.WindowsEditor") as editor):
+            editor.return_value.run.return_value = {"state": "verified"}
+            proposal = self.call("/approvals/editor", request)[1]["data"]
+            self.assertEqual(proposal["text"], "Xin chào")
+            denied = {"token": proposal["token"], "approved": False}
+            self.assertEqual(self.call("/approvals/editor/respond", denied)[1]["data"]["state"], "declined")
+            editor.assert_not_called()
+            self.assertEqual(self.call("/approvals/editor/respond", denied | {"approved": True})[0], 409)
+
+            proposal = self.call("/approvals/editor", request)[1]["data"]
+            approval = {"token": proposal["token"], "approved": True}
+            self.assertEqual(self.call("/approvals/editor/respond", approval)[1]["data"]["state"], "verified")
+            self.assertEqual(editor.return_value.run.call_args.args[0].text, "Xin chào")
+            target.assert_called_with("capture", consume=True)
+            self.assertEqual(self.call("/approvals/editor/respond", approval)[0], 409)
+
+            proposal = self.call("/approvals/editor", request)[1]["data"]
+            self.assertEqual(self.call("/computer-use/stop", {})[0], 200)
+            self.assertEqual(
+                self.call("/approvals/editor/respond", {"token": proposal["token"], "approved": True})[0], 409,
+            )
+            self.assertEqual(editor.call_count, 1)
 
     def test_cli_memory_export_and_import(self):
         source = self.directory / "cli.sqlite3"
