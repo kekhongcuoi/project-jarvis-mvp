@@ -116,3 +116,6 @@ body.overlay #avatar-panel { padding: 8px; margin: 8px 0 0; }
 body.overlay #avatar-panel > h2 { font-size: .92rem; }
 body.overlay #avatar-panel .avatar-view { height: clamp(60px, 24dvh, 150px); }
 body.overlay .messages { min-height: 52px; }
+
+#observation-image { display: block; width: 100%; height: auto; border-radius: 6px; }
+#observation-controls { max-height: 160px; overflow: auto; overflow-wrap: anywhere; }
