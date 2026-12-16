@@ -605,12 +605,17 @@ def main():
     if not directory or not Path(directory).is_absolute() or len(token) < 32:
         print("Start this backend from the JARVIS desktop shell.", file=sys.stderr)
         return 2
-    if os.environ.pop("JARVIS_TEST_VOICE_RUNTIME", "") == "1":
-        from faster_whisper import WhisperModel
-        if not callable(WhisperModel):
-            return 2
+    check_voice = os.environ.pop("JARVIS_TEST_VOICE_RUNTIME", "") == "1"
     with DesktopServer(DesktopCore(Path(directory)), token) as server:
         print(json.dumps({"port": server.server_port, "api_version": 1}), flush=True)
+        # Reserve stdout for the Rust startup handshake. Native audio libraries may print
+        # diagnostics directly to the file descriptor during optional initialization.
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+        if check_voice:
+            from faster_whisper import WhisperModel
+
+            if not callable(WhisperModel):
+                return 2
         server.serve_forever()
     return 0
 
