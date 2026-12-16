@@ -24,7 +24,7 @@ The default app aliases are `notepad`, `calculator`, and `explorer`. Web search 
 
 - For push-to-talk, install `requirements-voice.txt` into the same Python environment and choose an existing local faster-whisper model folder under **Thư mục model Whisper local** in settings. Click **Micro** to record, **Kết thúc thu** to transcribe, or **Hủy thu** to discard. Recording stops after 15 seconds. Edit the transcript before sending it.
 - Enable reading aloud to use an installed local Windows voice. **Dừng đọc** interrupts playback. Language coverage depends on the installed voices. Text chat remains available when voice cannot run.
-- Choose **Ảnh 2D** or **Tệp VRM 3D** in settings and load a local PNG/JPEG/WebP or self-contained VRM. With **Tắt**, the renderer is unloaded. Avatar mode persists, while you choose the local asset again after restarting.
+- Choose **Ảnh 2D** or **Tệp VRM 3D** in settings and load a local PNG/JPEG/WebP or self-contained VRM. With **Tắt**, the renderer is unloaded. Avatar mode persists, while you choose the local asset again after restarting. You can choose a separate asset in the floating window. VRM mouth motion follows local speech state and available speech boundary events.
 
 ## Windows installer
 
@@ -53,6 +53,6 @@ For Windows acceptance, launch the desktop window with Ollama offline, retry wit
 | 1 | Rust/Tauri chat, tray, floating window, health, reconnect, local Ollama settings and shell-owned Python process. | Verify the installed window, tray and lifecycle on Windows. |
 | 2 | Authenticated local HTTP, typed request validation, bounded chat, SQLite conversation history, settings and memories, expiring one-use deletion approvals a restricted tool registry, and cancellable streamed chat over a native Tauri channel. | Open an allowlisted app, submit web search explicitly, and read approved UTF-8 text through the verified Windows file handle. Bulk file enumeration, WebSocket event resync and CLI memory migration remain open. |
 | 3 | User-initiated short capture, device selector, optional offline transcription and local voice playback with stop. | Verify Windows microphone/voice behavior with real engines. Wake word remains deferred. |
-| 4 | Local image and VRM adapters with default renderer disabled, visual state and cleanup. | Verify real VRM assets on Windows. Expression mappings and lip sync remain open. |
+| 4 | Local image and VRM adapters with default renderer disabled, visual state and cleanup. | Verify real VRM assets on Windows. Detailed expressions and phoneme-level lip sync remain open. |
 | 5 | Explicit diagnostics and model-proposed read-only plans with a one-time review, persisted progress and history, cooperative stop. | More tool types, bounded retry and approval-gated write steps remain open. |
 | 6 | Windows packaging recipe, CI artifact configuration and opt-in startup. | Clean Windows install/upgrade/uninstall, signing and performance acceptance remain open. |
