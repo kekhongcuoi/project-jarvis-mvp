@@ -81,12 +81,16 @@ export async function vrmAvatar(file: File, host: HTMLElement): Promise<AvatarAd
   });
   resize.observe(host);
   let previous = 0;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   renderer.setAnimationLoop((time: number) => {
     const elapsed = previous ? Math.min((time - previous) / 1000, 0.05) : 0;
     previous = time;
     if (document.hidden || host.offsetParent === null) return;
     const state = host.dataset.state;
-    vrm.scene.rotation.y = Math.sin(time / 1850) * (state === 'thinking' ? 0.18 : 0.08);
+    const activity = host.dataset.computerState;
+    const attending = state === 'idle' && (activity === 'observing' || activity === 'acting');
+    const sway = Math.sin(time / 1850) * (state === 'thinking' ? 0.18 : 0.08);
+    vrm.scene.rotation.y = reducedMotion.matches ? 0 : sway + (attending ? 0.10 : 0);
     const boundary = Number(host.dataset.speechBoundary);
     const recentBoundary = Number.isFinite(boundary) && performance.now() - boundary < 110;
     const mouth = state === 'speaking' ? (recentBoundary ? 0.48 : 0.10 + Math.abs(Math.sin(time / 87)) * 0.20) : 0;

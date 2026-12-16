@@ -88,6 +88,9 @@ textarea, input:not([type=checkbox]):not([type=file]) {
 .avatar-view { height: 185px; display: grid; place-items: center; overflow: hidden; background: #111711; border-radius: 8px; }
 .avatar-view img, .avatar-view canvas { max-width: 100%; max-height: 100%; object-fit: contain; }
 .avatar-view[data-state="thinking"] img { opacity: .7; }
+#avatar-view[data-computer-state="observing"] { outline: 1px solid #b1dbf5; }
+#avatar-view[data-computer-state="reviewing"] { outline: 1px solid #f2ca7d; }
+#avatar-view[data-computer-state="acting"] { outline: 1px solid #b5ef84; }
 .upload input { width: 100%; }
 dialog { color: inherit; background: var(--canvas); border: 1px solid var(--line); border-radius: 14px; max-width: min(90vw, 440px); }
 dialog::backdrop { background: #0b120bcc; }

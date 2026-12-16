@@ -44,7 +44,7 @@ Choose **Workflow: chuyển con trỏ rồi thêm văn bản** after observing N
 
 - For push-to-talk, install `requirements-voice.txt` into the same Python environment and choose an existing local faster-whisper model folder under **Thư mục model Whisper local** in settings. Click **Micro** to record, **Kết thúc thu** to transcribe, or **Hủy thu** to discard. Recording stops after 15 seconds. Edit the transcript before sending it.
 - Enable reading aloud to use an installed local Windows voice. **Dừng đọc** interrupts playback. Language coverage depends on the installed voices. Text chat remains available when voice cannot run.
-- Choose **Ảnh 2D** or **Tệp VRM 3D** in settings and load a local PNG/JPEG/WebP or self-contained VRM. With **Tắt**, the renderer is unloaded. Avatar mode persists, while you choose the local asset again after restarting. You can choose a separate asset in the floating window. VRM mouth motion follows local speech state and available speech boundary events.
+- Choose **Ảnh 2D** or **Tệp VRM 3D** in settings and load a local PNG/JPEG/WebP or self-contained VRM. With **Tắt**, the renderer is unloaded. Avatar mode persists, while you choose the local asset again after restarting. You can choose a separate asset in the floating window. VRM mouth motion follows local speech state and available speech boundary events. The main-window avatar frame changes color during screen observation, approval review, and input. VRM turns slightly during the activity while otherwise idle when reduced motion is off.
 
 ## Windows installer
 

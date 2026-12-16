@@ -94,6 +94,9 @@ let editorCapture: string | null = null;
 let editorRevision = 0;
 let editorPending = false;
 let editorAllowed = false;
+let observingWindow = false;
+let editorActivity: 'reviewing' | 'acting' | null = null;
+let editorWorkflowId: string | null = null;
 
 let modelLoaded: AvatarAdapter | null = null;
 let avatarRequest = 0;
@@ -122,6 +125,14 @@ function viewState(label: string, state: string): void {
   status.textContent = label;
   modelView.dataset.state = state;
   if (modelView.firstElementChild instanceof HTMLElement) modelView.firstElementChild.dataset.state = state;
+}
+
+function renderComputerAvatarState(): void {
+  const activity = editorActivity ?? (editorWorkflowId ? 'acting' : observingWindow ? 'observing' : '');
+  modelView.dataset.computerState = activity;
+  if (modelView.firstElementChild instanceof HTMLElement) {
+    modelView.firstElementChild.dataset.computerState = activity;
+  }
 }
 
 function message(role: Message['role'], text: string): HTMLElement {
@@ -391,7 +402,13 @@ function taskResult(value: unknown): string {
 }
 
 async function loadTasks(): Promise<void> {
+  const workflowId = editorWorkflowId;
   const history = await api<Task[]>('/tasks');
+  if (workflowId && workflowId === editorWorkflowId &&
+      !history.some(task => task.id === workflowId && task.status === 'running')) {
+    editorWorkflowId = null;
+    renderComputerAvatarState();
+  }
   const host = element('tasks');
   host.replaceChildren();
   for (const task of history.slice(0, 4)) {
@@ -567,6 +584,8 @@ avatarFile.onchange = () => {
   void import('./avatar').then(adapter => avatarMode.value === '3d'
     ? adapter.vrmAvatar(file, staging) : adapter.imageAvatar(file, staging)).then(avatar => {
     if (generation !== avatarRequest) { avatar.dispose(); return; }
+    staging.dataset.state = modelView.dataset.state;
+    staging.dataset.computerState = modelView.dataset.computerState;
     modelView.replaceChildren(staging);
     modelLoaded = avatar;
   }).catch(error => { if (generation === avatarRequest) report(error); });
@@ -580,6 +599,8 @@ startup.onchange = () => {
 };
 function resetObservation(): void {
   observationRevision++;
+  observingWindow = false;
+  renderComputerAvatarState();
   editorCapture = null;
   editorForm.hidden = true;
   observationStatus.textContent = '';
@@ -627,6 +648,8 @@ element('observation-form').addEventListener('submit', event => {
   observationStatus.textContent = 'Chuyển sang cửa sổ đã chọn trong 3 giây. JARVIS sẽ chụp một lần.';
   window.setTimeout(() => {
     if (revision !== observationRevision) return;
+    observingWindow = true;
+    renderComputerAvatarState();
     observationStatus.textContent = 'Đang quan sát cửa sổ…';
     clearObservation.textContent = 'Bỏ qua kết quả';
     void api<{ result: Observation }>('/tools', { name: 'observe_window', argument: executable })
@@ -657,6 +680,8 @@ element('observation-form').addEventListener('submit', event => {
       }).finally(() => {
         if (revision !== observationRevision) return;
         observeWindow.disabled = false;
+        observingWindow = false;
+        renderComputerAvatarState();
         clearObservation.textContent = 'Xóa bản xem trước';
       });
   }, 3000);
@@ -676,6 +701,9 @@ editorAction.onchange = () => { editorText.hidden = !actionNeedsText(editorActio
 stopEditorAction.onclick = () => {
   editorRevision++;
   editorPending = false;
+  editorActivity = null;
+  editorWorkflowId = null;
+  renderComputerAvatarState();
   editorCapture = null;
   editorForm.hidden = true;
   editorText.value = '';
@@ -704,6 +732,8 @@ editorForm.addEventListener('submit', event => {
       ? 'Sửa văn bản đang mở. Có thể hoàn tác trong Notepad. JARVIS sẽ không lưu tệp.'
       : 'Chỉ thay đổi vị trí con trỏ hoặc vùng chọn trong Notepad.';
     editorApproval.returnValue = 'cancel';
+    editorActivity = 'reviewing';
+    renderComputerAvatarState();
     editorApproval.showModal();
     await new Promise<void>(resolve => editorApproval.addEventListener('close', () => resolve(), { once: true }));
     element('editor-approval-preview').textContent = '';
@@ -719,19 +749,29 @@ editorForm.addEventListener('submit', event => {
     editorResult.textContent = 'Chuyển về Notepad trong 3 giây.';
     await new Promise(resolve => window.setTimeout(resolve, 3000));
     if (revision !== editorRevision) return;
+    editorActivity = 'acting';
+    renderComputerAvatarState();
     editorResult.textContent = 'Đang thao tác và xác minh…';
     const result = await api<{ id?: string }>('/approvals/editor/respond', { token: approved.token, approved: true });
     if (revision !== editorRevision) return;
     if (result.id) {
+      editorWorkflowId = result.id;
       editorResult.textContent = 'Đã chuyển workflow vào Chẩn đoán để theo dõi từng bước.';
       await loadTasks();
     } else {
       editorResult.textContent = 'Đã xác minh thao tác. Quan sát lại để tiếp tục.';
     }
   })().catch(error => {
-    if (revision === editorRevision) editorResult.textContent = messageOf(error);
+    if (revision === editorRevision) {
+      editorWorkflowId = null;
+      editorResult.textContent = messageOf(error);
+    }
   }).finally(() => {
-    if (revision === editorRevision) editorPending = false;
+    if (revision === editorRevision) {
+      editorPending = false;
+      editorActivity = null;
+      renderComputerAvatarState();
+    }
   });
 });
 
