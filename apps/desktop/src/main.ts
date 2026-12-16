@@ -145,6 +145,7 @@ async function connect(): Promise<void> {
     element<HTMLButtonElement>('diagnostics').disabled = !toolsAvailable;
     element<HTMLInputElement>('memory').disabled = !toolsAvailable;
     element<HTMLInputElement>('workflow-goal').disabled = !toolsAvailable;
+    element<HTMLInputElement>('tool-argument').disabled = !toolsAvailable;
     if (!isOverlay && toolsAvailable) await Promise.all([loadMemories(), loadTasks()]);
     await refreshOllama();
     feedback.textContent = '';
@@ -480,6 +481,24 @@ element('workflow-form').addEventListener('submit', event => {
     await api('/tasks/approve', { token: plan.token, approved: dialog.returnValue === 'approve' });
     await loadTasks();
   }).catch(report).finally(() => { button.disabled = false; });
+});
+const toolKind = element<HTMLSelectElement>('tool-kind');
+const toolArgument = element<HTMLInputElement>('tool-argument');
+toolKind.onchange = () => {
+  const hints: Record<string, string> = {
+    open_app: 'Ví dụ: notepad', web_search: 'Từ khóa gửi sang trình duyệt', read_document: 'Đường dẫn đầy đủ',
+  };
+  toolArgument.placeholder = hints[toolKind.value] ?? '';
+  toolArgument.value = '';
+};
+element('tool-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (!toolsAvailable || !toolArgument.value.trim()) return;
+  const result = element('tool-result');
+  result.textContent = '';
+  void api<{ result: unknown }>('/tools', { name: toolKind.value, argument: toolArgument.value })
+    .then(reply => { result.textContent = taskResult(reply.result); })
+    .catch(error => { result.textContent = messageOf(error); });
 });
 record.onclick = () => void startCapture().catch(report);
 cancelVoice.onclick = () => { voiceGeneration++; releaseCapture(); viewState('Đã hủy', 'idle'); };
