@@ -80,6 +80,16 @@
             <button type="submit">Lưu</button>
           </form>
           <div id="memories" class="memories"></div>
+          <button id="older-memories" type="button" hidden>Ghi nhớ cũ hơn</button>
+          <details>
+            <summary>Nhập ghi nhớ từ CLI</summary>
+            <form id="memory-import-form" class="memory-import-form">
+              <label for="memory-export">Tệp JSON đã xuất</label>
+              <input id="memory-export" type="file" accept=".json,application/json" required disabled>
+              <button id="import-memories" type="submit" disabled>Nhập ghi nhớ</button>
+            </form>
+            <p id="memory-import-feedback" role="status"></p>
+          </details>
         </section>
       </aside>
     </main>

@@ -1,5 +1,6 @@
 """Authenticated loopback service for the JARVIS desktop application."""
 
+import hashlib
 import json
 import logging
 import os
@@ -17,6 +18,7 @@ from . import llm
 from .assistant import HISTORY_LIMIT, MAX_CHAT_CHARS, Assistant
 from .config import tools_enabled
 from .desktop_files import read_document
+from .memory_transfer import MAX_EXPORT_BYTES, validate_export
 from .tools import open_app, system_info, web_search
 from .voice import Transcriber, VoiceError
 
@@ -72,6 +74,9 @@ class DesktopCore:
                 CREATE TABLE IF NOT EXISTS desktop_memories (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL,
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE IF NOT EXISTS imported_cli_memories (
+                    fingerprint TEXT PRIMARY KEY
                 );
                 CREATE TABLE IF NOT EXISTS tasks (
                     id TEXT PRIMARY KEY, status TEXT NOT NULL,
@@ -259,6 +264,44 @@ class DesktopCore:
                 "INSERT INTO desktop_memories(content) VALUES (?)", (content,)
             ).lastrowid
         return {"id": identifier}
+
+    def memory_page(self, body):
+        self.require_tools()
+        exact_fields(body, {"before"})
+        before = body["before"]
+        if type(before) is not int or not 0 < before < 2**63:
+            raise ApiError(400, "invalid_input", "Enter a valid memory cursor.")
+        with closing(self.connect()) as db:
+            db.row_factory = sqlite3.Row
+            return [dict(row) for row in db.execute(
+                "SELECT id, content, created_at FROM desktop_memories "
+                "WHERE id < ? ORDER BY id DESC LIMIT 50", (before,)
+            )]
+
+    def import_memories(self, body):
+        self.require_tools()
+        try:
+            records = validate_export(body)
+        except ValueError as exc:
+            raise ApiError(400, "invalid_memory_export", str(exc)) from exc
+
+        imported = 0
+        with closing(self.connect()) as db, db:
+            for row in records:
+                _, content, created_at = row
+                canonical = json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                fingerprint = hashlib.sha256(canonical).hexdigest()
+                inserted = db.execute(
+                    "INSERT INTO imported_cli_memories(fingerprint) VALUES (?) ON CONFLICT DO NOTHING",
+                    (fingerprint,),
+                ).rowcount
+                if inserted:
+                    db.execute(
+                        "INSERT INTO desktop_memories(content, created_at) VALUES (?, ?)",
+                        (content, created_at),
+                    )
+                    imported += 1
+        return {"imported": imported, "skipped": len(records) - imported}
 
     def request_removal(self, body):
         self.require_tools()
@@ -453,7 +496,9 @@ class Handler(BaseHTTPRequestHandler):
         length = self.headers.get("Content-Length", "")
         if not length.isascii() or not length.isdecimal() or len(length) > 7:
             raise ApiError(400, "invalid_body", "JSON request size is required.")
-        limit = MAX_VOICE_BODY if self.path == "/voice/transcribe" else MAX_BODY
+        limit = {"/voice/transcribe": MAX_VOICE_BODY, "/memories/import": MAX_EXPORT_BYTES}.get(
+            self.path, MAX_BODY
+        )
         if int(length) > limit:
             raise ApiError(413, "body_too_large", "Request is too large.")
         if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
@@ -535,6 +580,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/settings": core.update_settings,
                 "/tools": core.run_tool,
                 "/memories": core.remember,
+                "/memories/import": core.import_memories,
+                "/memories/page": core.memory_page,
                 "/approvals/memory": core.request_removal,
                 "/approvals/respond": core.confirm_removal,
                 "/tasks": core.start_task,

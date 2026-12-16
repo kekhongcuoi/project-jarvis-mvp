@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 from jarvis import llm
 from jarvis.desktop import DesktopCore, DesktopServer
+from jarvis.memory import Memory
+from jarvis.memory_transfer import export_memories
 from jarvis.voice import Transcriber, VoiceError
 
 
@@ -50,6 +52,35 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.call("/health"), (
             200, {"ok": True, "data": {"api_version": 1, "backend": "ready", "tools_enabled": True}},
         ))
+
+    def test_cli_memory_export_and_import(self):
+        source = self.directory / "cli.sqlite3"
+        output = self.directory / "memories.json"
+        cli = Memory(source)
+        for _ in range(51):
+            cli.save("Ghi nhớ tiếng Việt 📝")
+        self.assertEqual(export_memories(output, source), 51)
+        with self.assertRaises(FileExistsError):
+            export_memories(output, source)
+        document = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(self.call("/memories/import", document, token=False)[0], 401)
+        with patch.dict(os.environ, {"JARVIS_TOOLS_ENABLED": "false"}):
+            self.assertEqual(self.call("/memories/import", document)[0], 403)
+        invalid = {**document, "memories": [*document["memories"], {"id": "52"}]}
+        self.assertEqual(self.call("/memories/import", invalid)[0], 400)
+        self.assertEqual(self.call("/memories")[1]["data"], [])
+        self.assertEqual(self.call("/memories/import", document)[1]["data"], {"imported": 51, "skipped": 0})
+        newest = self.call("/memories")[1]["data"]
+        self.assertEqual(len(newest), 50)
+        oldest = self.call("/memories/page", {"before": newest[-1]["id"]})[1]["data"]
+        self.assertEqual(oldest, [{
+            "id": 1, "content": "Ghi nhớ tiếng Việt 📝", "created_at": document["memories"][0]["created_at"],
+        }])
+        approval = self.call("/approvals/memory", {"id": 1})[1]["data"]["token"]
+        self.assertEqual(self.call("/approvals/respond", {"token": approval, "approved": True})[0], 200)
+        reopened = DesktopCore(self.directory)
+        self.assertEqual(reopened.import_memories(document), {"imported": 0, "skipped": 51})
+        self.assertEqual(len(reopened.memories()), 50)
 
     def test_settings_persist_and_use_specific_local_provider(self):
         self.assertEqual(self.call("/settings", {"endpoint": "http://example.com"})[0], 400)

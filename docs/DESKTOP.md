@@ -36,6 +36,16 @@ The **Windows desktop** GitHub Actions workflow runs Windows tests and builds an
 
 The output is under `apps\desktop\src-tauri\target\release\bundle\nsis`. The Windows CI artifact bundles the transcription runtime. For a local installer with the same runtime, use `-WithVoice`. Whisper and Ollama model weights are supplied separately by the user. Installer signing is separate from the development build. Launch an installed app from Start Menu. Startup is opt-in in settings and starts the installed app in the tray. The app stores its desktop database and logs under its Windows application-data directory. The prototype CLI still uses its own memory database.
 
+## Move CLI memories to the desktop
+
+From the updated checkout containing your original `data\jarvis.sqlite3`, open Command Prompt and run:
+
+```cmd
+.venv\Scripts\python.exe -m jarvis export-memories
+```
+
+In the main desktop window, expand **Ghi nhớ → Nhập ghi nhớ từ CLI**, choose `jarvis-memories.json`, and click **Nhập ghi nhớ**. Use **Ghi nhớ cũ hơn** to view entries beyond the first 50. Import preserves the text and date of each entry, leaves the CLI database intact, and skips previously imported entries. Keep the JSON file private. Each export supports up to 512 memories, 32,768 characters per memory and 1 MiB total. The command accepts an optional destination path and refuses to overwrite an existing export.
+
 ## Verification
 
 ```powershell
@@ -51,7 +61,7 @@ For Windows acceptance, launch the desktop window with Ollama offline, retry wit
 | --- | --- | --- |
 | 0 | Repository audit and implementation plan. | See [AUDIT_REPORT.md](../AUDIT_REPORT.md). |
 | 1 | Rust/Tauri chat, tray, floating window, health, reconnect, local Ollama settings and shell-owned Python process. | Verify the installed window, tray and lifecycle on Windows. |
-| 2 | Authenticated local HTTP, typed request validation, bounded chat, SQLite conversation history, settings and memories, expiring one-use deletion approvals a restricted tool registry, and cancellable streamed chat over a native Tauri channel. | Open an allowlisted app, submit web search explicitly, and read approved UTF-8 text through the verified Windows file handle. Bulk file enumeration, WebSocket event resync and CLI memory migration remain open. |
+| 2 | Authenticated local HTTP, typed request validation, bounded chat, SQLite conversation history, settings and memories, explicit CLI memory migration, expiring one-use deletion approvals, a restricted tool registry, and cancellable streamed chat over a native Tauri channel. | Open an allowlisted app, submit web search explicitly, and read approved UTF-8 text through the verified Windows file handle. Bulk file enumeration and WebSocket event resync remain open. |
 | 3 | User-initiated short capture, device selector, optional offline transcription and local voice playback with stop. | Verify Windows microphone/voice behavior with real engines. Wake word remains deferred. |
 | 4 | Local image and VRM adapters with default renderer disabled, visual state and cleanup. | Verify real VRM assets on Windows. Detailed expressions and phoneme-level lip sync remain open. |
 | 5 | Explicit diagnostics and model-proposed read-only plans with a one-time review, persisted progress and history, cooperative stop. | More tool types, bounded retry and approval-gated write steps remain open. |
