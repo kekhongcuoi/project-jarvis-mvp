@@ -72,6 +72,18 @@
           </form>
           <pre id="tool-result" aria-live="polite"></pre>
         </section>
+        <section class="panel" id="observation-panel" hidden>
+          <h2>Quan sát màn hình</h2>
+          <form id="observation-form" class="tool-form">
+            <label for="observation-app">Ứng dụng đang mở</label>
+            <input id="observation-app" maxlength="124" placeholder="notepad.exe" required>
+            <button id="observe-window" type="submit" disabled>Quan sát cửa sổ</button>
+          </form>
+          <p id="observation-status" role="status"></p>
+          <img id="observation-image" alt="Ảnh cửa sổ được quan sát" hidden>
+          <ul id="observation-controls"></ul>
+          <button id="clear-observation" type="button" hidden>Xóa bản xem trước</button>
+        </section>
         <section class="panel">
           <h2>Ghi nhớ</h2>
           <form id="memory-form">
@@ -110,6 +122,13 @@
       </form>
       <label>Micro<select id="microphone"><option value="">Thiết bị mặc định</option></select></label>
       <label class="toggle"><input type="checkbox" id="speak"> Đọc câu trả lời bằng giọng local</label>
+      <form id="observation-settings">
+        <label class="toggle"><input type="checkbox" id="observation-enabled"> Cho phép quan sát theo yêu cầu</label>
+        <label>Ứng dụng loại trừ, cách nhau bằng dấu phẩy
+          <input id="observation-exclusions" maxlength="3000" placeholder="Ví dụ: keepass.exe, chrome.exe">
+        </label>
+        <button type="submit">Lưu quyền quan sát</button>
+      </form>
       <label class="toggle"><input type="checkbox" id="startup"> Mở JARVIS khi đăng nhập Windows</label>
       <p id="settings-feedback" class="muted" role="status"></p>
     </dialog>
