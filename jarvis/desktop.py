@@ -16,7 +16,8 @@ from pathlib import Path
 from . import llm
 from .assistant import HISTORY_LIMIT, MAX_CHAT_CHARS, Assistant
 from .config import tools_enabled
-from .tools import system_info
+from .desktop_files import read_document
+from .tools import open_app, system_info, web_search
 from .voice import Transcriber, VoiceError
 
 LOGGER = logging.getLogger(__name__)
@@ -204,15 +205,25 @@ class DesktopCore:
 
     def run_tool(self, body):
         self.require_tools()
-        exact_fields(body, {"name"})
         name = text_field(body, "name", 40)
         registry = {
-            "system_info": system_info, "ollama_status": self.ollama_status, "memory_count": self.memory_count,
+            "system_info": (system_info, 0),
+            "ollama_status": (self.ollama_status, 0),
+            "memory_count": (self.memory_count, 0),
+            "open_app": (open_app, 64),
+            "web_search": (web_search, 256),
+            "read_document": (read_document, 4096),
         }
-        operation = registry.get(name)
-        if operation is None:
+        if name not in registry:
             raise ApiError(404, "unknown_tool", "Tool is not registered for the desktop.")
-        result = operation()
+        operation, limit = registry[name]
+        exact_fields(body, {"name", "argument"} if limit else {"name"})
+        try:
+            result = operation(text_field(body, "argument", limit)) if limit else operation()
+        except PermissionError as exc:
+            raise ApiError(403, "tool_denied", "Tool access was denied by the local policy.") from exc
+        except FileNotFoundError as exc:
+            raise ApiError(404, "tool_input_missing", "The local document or application was not found.") from exc
         LOGGER.info("Desktop tool completed: %s", name)
         return {"name": name, "result": result}
 
