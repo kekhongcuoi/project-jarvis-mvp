@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import llm
 from .assistant import HISTORY_LIMIT, MAX_CHAT_CHARS, Assistant
+from .computer_input import INPUT_APP, EditorAction, WindowsEditor
 from .computer_use import ComputerObserver, ObservationError, normalize_exclusions
 from .config import tools_enabled
 from .desktop_files import read_document
@@ -63,6 +64,8 @@ class DesktopCore:
         self.approval_lock = threading.Lock()
         self.approvals = {}
         self.workflow_approvals = {}
+        self.editor_approval = None
+        self.active_editor_action = None
         self.task_lock = threading.Lock()
         self.active_task = None
         with closing(self.connect()) as db, db:
@@ -182,7 +185,7 @@ class DesktopCore:
                 or any(not isinstance(value, str) for value in body.values())
                 or ("presence" in body and body["presence"] not in MODES)
                 or ("avatar" in body and body["avatar"] not in AVATARS)
-                or ("observation" in body and body["observation"] not in {"off", "observe_only"})):
+                or ("observation" in body and body["observation"] not in {"off", "observe_only", "assist"})):
             raise ApiError(400, "invalid_input", "Choose supported desktop settings.")
         current = self.settings() | body
         model = text_field(current, "model", 160)
@@ -209,6 +212,11 @@ class DesktopCore:
         body = {name: normalized.get(name, value) for name, value in body.items()}
         with closing(self.connect()) as db, db:
             db.executemany("INSERT OR REPLACE INTO settings(name, value) VALUES (?, ?)", body.items())
+        if {"observation", "observation_excluded_apps"} & body.keys():
+            with self.approval_lock:
+                self.editor_approval = None
+                if self.active_editor_action:
+                    self.active_editor_action.set()
         return self.settings()
 
     def provider(self):
@@ -256,7 +264,7 @@ class DesktopCore:
 
     def observe_window(self, executable):
         settings = self.settings()
-        if settings["observation"] != "observe_only":
+        if settings["observation"] not in {"observe_only", "assist"}:
             raise ApiError(403, "observation_disabled", "Enable screen observation in Settings first.")
         try:
             observation = self.observer.capture(executable, settings["observation_excluded_apps"])
@@ -269,6 +277,81 @@ class DesktopCore:
         if any(current[key] != settings[key] for key in ("observation", "observation_excluded_apps")):
             raise ApiError(409, "observation_scope_changed", "Observation permissions changed. Start a new capture.")
         return observation
+
+    def require_editor_scope(self):
+        self.require_tools()
+        settings = self.settings()
+        if (settings["observation"] != "assist"
+                or INPUT_APP in settings["observation_excluded_apps"].split(",")):
+            raise ApiError(403, "editor_denied", "Supervised Notepad input is disabled.")
+
+    def editor_target(self, capture_id, consume=False):
+        try:
+            window, editor = self.observer.editor_target(capture_id, consume=consume)
+        except ObservationError as exc:
+            raise ApiError(exc.status, exc.code, str(exc)) from exc
+        if window.executable != INPUT_APP:
+            raise ApiError(403, "editor_denied", "Choose a native Notepad editor.")
+        return window, editor
+
+    def propose_editor_action(self, body):
+        exact_fields(body, {"capture_id", "action", "text"})
+        capture_id = text_field(body, "capture_id", 24)
+        action = EditorAction.parse(body["action"], body["text"])
+        with self.approval_lock:
+            self.require_editor_scope()
+            window, _ = self.editor_target(capture_id)
+            if self.active_editor_action:
+                raise ApiError(409, "editor_busy", "A supervised action is already running.")
+            deadline = time.monotonic() + 25
+            token = secrets.token_urlsafe(24)
+            self.editor_approval = (token, deadline, capture_id, action)
+        LOGGER.info("Desktop editor action proposed: %s", action.kind)
+        return {
+            "token": token, "expires_in": 25, "action": action.kind, "text": action.text,
+            "window": window.title or window.executable,
+        }
+
+    def respond_editor_action(self, body):
+        exact_fields(body, {"token", "approved"})
+        token = text_field(body, "token", 80)
+        if type(body["approved"]) is not bool:
+            raise ApiError(400, "invalid_input", "Approval must be a boolean.")
+        with self.approval_lock:
+            approval = self.editor_approval
+            if not approval or not secrets.compare_digest(approval[0], token):
+                raise ApiError(409, "approval_expired", "Prepare a new editor action.")
+            self.editor_approval = None
+            _, deadline, capture_id, action = approval
+            if not body["approved"]:
+                return {"state": "declined"}
+            if deadline <= time.monotonic():
+                raise ApiError(409, "approval_expired", "Prepare a new editor action.")
+            self.require_editor_scope()
+            if self.active_editor_action:
+                raise ApiError(409, "editor_busy", "A supervised action is already running.")
+            window, editor = self.editor_target(capture_id, consume=True)
+            stop = threading.Event()
+            self.active_editor_action = stop
+        try:
+            result = WindowsEditor(window, editor, stop).run(action)
+        except ObservationError as exc:
+            LOGGER.info("Desktop editor action stopped: %s %s", action.kind, exc.code)
+            raise ApiError(exc.status, exc.code, str(exc)) from exc
+        finally:
+            with self.approval_lock:
+                self.active_editor_action = None
+        LOGGER.info("Desktop editor action verified: %s", action.kind)
+        return result
+
+    def stop_editor_action(self, body):
+        exact_fields(body, set())
+        self.require_tools()
+        with self.approval_lock:
+            self.editor_approval = None
+            if self.active_editor_action:
+                self.active_editor_action.set()
+        return {"cancellation_requested": True}
 
     def memory_count(self):
         with closing(self.connect()) as db:
@@ -612,6 +695,9 @@ class Handler(BaseHTTPRequestHandler):
                 "/memories/page": core.memory_page,
                 "/approvals/memory": core.request_removal,
                 "/approvals/respond": core.confirm_removal,
+                "/approvals/editor": core.propose_editor_action,
+                "/approvals/editor/respond": core.respond_editor_action,
+                "/computer-use/stop": core.stop_editor_action,
                 "/tasks": core.start_task,
                 "/tasks/cancel": core.stop_task,
                 "/tasks/plan": core.plan_task,
