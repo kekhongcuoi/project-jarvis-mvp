@@ -58,6 +58,21 @@
           <div id="tasks" class="tasks" aria-live="polite"></div>
         </section>
         <section class="panel">
+          <h2>Công cụ</h2>
+          <form id="tool-form" class="tool-form">
+            <label for="tool-kind" class="sr-only">Công cụ</label>
+            <select id="tool-kind">
+              <option value="open_app">Mở ứng dụng được cấp quyền</option>
+              <option value="web_search">Tìm trên web bằng trình duyệt</option>
+              <option value="read_document">Đọc tài liệu đã cấp quyền</option>
+            </select>
+            <label for="tool-argument" class="sr-only">Đối số</label>
+            <input id="tool-argument" maxlength="4096" placeholder="Ví dụ: notepad">
+            <button type="submit">Chạy công cụ</button>
+          </form>
+          <pre id="tool-result" aria-live="polite"></pre>
+        </section>
+        <section class="panel">
           <h2>Ghi nhớ</h2>
           <form id="memory-form">
             <label for="memory" class="sr-only">Nội dung cần lưu</label>
