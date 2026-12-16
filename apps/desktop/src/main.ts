@@ -3,7 +3,7 @@ import type { AvatarAdapter } from './avatar';
 
 interface Reply<T> { ok: boolean; data: T; code?: string; message?: string }
 interface Message { role: 'user' | 'assistant'; content: string }
-interface Settings { presence: 'hybrid' | 'tray' | 'overlay'; avatar: 'none' | '2d' | '3d'; endpoint: string; model: string }
+interface Settings { presence: 'hybrid' | 'tray' | 'overlay'; avatar: 'none' | '2d' | '3d'; endpoint: string; model: string; stt_model: string }
 interface Health { backend: string; tools_enabled: boolean }
 interface Ollama { state: string; message: string; model: string }
 interface ChatEvent {
@@ -138,6 +138,7 @@ async function connect(): Promise<void> {
     presence.value = prefs.presence;
     element<HTMLInputElement>('ollama-endpoint').value = prefs.endpoint;
     element<HTMLInputElement>('ollama-model').value = prefs.model;
+    element<HTMLInputElement>('whisper-path').value = prefs.stt_model;
     if (avatarMode.value !== prefs.avatar) {
       avatarMode.value = prefs.avatar;
       configureAvatar(prefs.avatar);
@@ -414,6 +415,14 @@ element('provider-form').addEventListener('submit', event => {
   void api<Settings>('/settings', { endpoint, model }).then(refreshOllama)
     .then(() => { settingsFeedback.textContent = 'Đã lưu kết nối Ollama.'; })
     .catch(error => { settingsFeedback.textContent = messageOf(error); });
+});
+element('voice-settings').addEventListener('submit', event => {
+  event.preventDefault();
+  const input = element<HTMLInputElement>('whisper-path');
+  void api<Settings>('/settings', { stt_model: input.value }).then(prefs => {
+    input.value = prefs.stt_model;
+    settingsFeedback.textContent = 'Đã lưu thư mục model giọng nói.';
+  }).catch(error => { settingsFeedback.textContent = messageOf(error); });
 });
 presence.onchange = () => {
   void api<Settings>('/settings', { presence: presence.value }).then(async prefs => {
