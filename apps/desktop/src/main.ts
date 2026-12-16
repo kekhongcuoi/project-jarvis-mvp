@@ -647,9 +647,14 @@ const editorLabels: Record<string, string> = {
   click: 'Bấm một lần vào ô soạn thảo',
   press_end: 'Đưa con trỏ về cuối văn bản',
   type_text: 'Thêm văn bản vào cuối',
+  append_note: 'Chuyển con trỏ đến cuối, xác minh, rồi thêm văn bản',
 };
 
-editorAction.onchange = () => { editorText.hidden = editorAction.value !== 'type_text'; };
+function actionNeedsText(action: string): boolean {
+  return action === 'type_text' || action === 'append_note';
+}
+
+editorAction.onchange = () => { editorText.hidden = !actionNeedsText(editorAction.value); };
 stopEditorAction.onclick = () => {
   editorRevision++;
   editorPending = false;
@@ -666,7 +671,7 @@ editorForm.addEventListener('submit', event => {
   event.preventDefault();
   if (!editorCapture || !editorAllowed || editorPending) return;
   const action = editorAction.value;
-  const text = action === 'type_text' ? editorText.value : '';
+  const text = actionNeedsText(action) ? editorText.value : '';
   const capture = editorCapture;
   const revision = ++editorRevision;
   editorPending = true;
@@ -676,8 +681,8 @@ editorForm.addEventListener('submit', event => {
     if (revision !== editorRevision) return;
     element('editor-approval-target').textContent = approved.window;
     element('editor-approval-preview').textContent =
-      approved.action === 'type_text' ? `Thêm đúng đoạn văn bản: ${approved.text}` : editorLabels[approved.action] ?? '';
-    element('editor-approval-impact').textContent = approved.action === 'type_text'
+      `${editorLabels[approved.action] ?? ''}${actionNeedsText(approved.action) ? ` · ${approved.text}` : ''}`;
+    element('editor-approval-impact').textContent = actionNeedsText(approved.action)
       ? 'Sửa văn bản đang mở. Có thể hoàn tác trong Notepad. JARVIS sẽ không lưu tệp.'
       : 'Chỉ thay đổi vị trí con trỏ hoặc vùng chọn trong Notepad.';
     editorApproval.returnValue = 'cancel';
@@ -697,8 +702,14 @@ editorForm.addEventListener('submit', event => {
     await new Promise(resolve => window.setTimeout(resolve, 3000));
     if (revision !== editorRevision) return;
     editorResult.textContent = 'Đang thao tác và xác minh…';
-    await api('/approvals/editor/respond', { token: approved.token, approved: true });
-    if (revision === editorRevision) editorResult.textContent = 'Đã xác minh thao tác. Quan sát lại để tiếp tục.';
+    const result = await api<{ id?: string }>('/approvals/editor/respond', { token: approved.token, approved: true });
+    if (revision !== editorRevision) return;
+    if (result.id) {
+      editorResult.textContent = 'Đã chuyển workflow vào Chẩn đoán để theo dõi từng bước.';
+      await loadTasks();
+    } else {
+      editorResult.textContent = 'Đã xác minh thao tác. Quan sát lại để tiếp tục.';
+    }
   })().catch(error => {
     if (revision === editorRevision) editorResult.textContent = messageOf(error);
   }).finally(() => {
