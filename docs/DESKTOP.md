@@ -20,6 +20,10 @@ The first Rust build can take several minutes. Subsequent launches reuse build a
 
 The default app aliases are `notepad`, `calculator`, and `explorer`. Web search sends exactly the entered terms to the default browser and its search provider. To enable text reads, set `JARVIS_ALLOWED_ROOTS` to explicit folders before running the desktop app. Installed JARVIS uses the user environment setting, while developer runs can also use `.env`. Only regular UTF-8 files up to 64 KiB are supported. The desktop does not use model output to choose file paths or launch apps.
 
+## Memories in chat
+
+JARVIS gives your saved memories to the local Ollama model with each desktop chat message. When they do not all fit in about 2,000 characters, it sends the ones that share words with your message, and each memory is shortened to 500 characters. Deleting a memory removes it from later messages, although recent chat turns may still mention it. Set `JARVIS_TOOLS_ENABLED=false` to chat without memories. The CLI does not send memories to the model.
+
 ## Observe a window on Windows
 
 Enable **Cho phép quan sát theo yêu cầu** in **Cài đặt** and click **Lưu quyền quan sát**. In **Quan sát màn hình**, enter the target executable such as `notepad.exe`, click **Quan sát cửa sổ**, and switch to that app within three seconds. JARVIS checks that the selected app is in the foreground and shows one same-window preview, monitor information, and available accessibility controls. Use **Xóa bản xem trước** to clear it immediately. The preview clears after one minute.
