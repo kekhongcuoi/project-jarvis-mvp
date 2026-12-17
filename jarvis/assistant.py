@@ -2,7 +2,7 @@ import logging
 import re
 import sqlite3
 
-from .config import tools_enabled
+from .config import apps, tools_enabled
 from .llm import OllamaError, chat
 from .memory import Memory
 from .tools import find_files, list_files, open_app, read_file, system_info, web_search
@@ -36,6 +36,18 @@ COMMANDS = (
 )
 
 
+def is_chat_message(name, argument):
+    """Recognize ordinary sentences that happen to start with a command word."""
+    if name == "save_memory":
+        return argument.rstrip().endswith("?")
+    if name != "open_app" or len(argument.split()) < 2:
+        return False
+    try:
+        return argument.strip().casefold() not in apps()
+    except (OSError, ValueError):
+        return False  # Let the tool report the broken configuration.
+
+
 class Assistant:
     def __init__(self, memory=None, confirm=None):
         self.memory = memory
@@ -58,6 +70,8 @@ class Assistant:
             if match:
                 if not match[1]:
                     return f"Enter {usage}."
+                if is_chat_message(name, match[1]):
+                    return self.reply(text)
                 return self.run_tool(name, match[1])
         return self.reply(text) if text else ""
 

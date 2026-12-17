@@ -13,6 +13,13 @@ from .config import apps, expand_path, roots
 READ_LIMIT = 64 * 1024
 
 
+def system_executable(name):
+    # Most built-in apps live in System32, while explorer.exe is in the Windows folder.
+    windows = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    candidates = [windows / "System32" / name, windows / name]
+    return next((path for path in candidates if path.is_file()), candidates[0])
+
+
 def open_app(name):
     table = apps()
     app = table.get(name.strip().casefold())
@@ -29,7 +36,7 @@ def open_app(name):
         if not executable.is_absolute():
             if executable.name != command[0]:
                 raise ValueError("Use an absolute executable path or a Windows system executable name.")
-            executable = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / executable
+            executable = system_executable(command[0])
     subprocess.Popen([str(executable), *command[1:]], shell=False)
     return f"Launch requested for {app['label']}."
 

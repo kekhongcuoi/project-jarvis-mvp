@@ -1,8 +1,10 @@
 import json
+import threading
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from enum import StrEnum
 from http.client import HTTPException
+from queue import Empty, Queue
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -14,6 +16,7 @@ SYSTEM_PROMPT = (
     "Never claim to have performed an action you did not perform."
 )
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+CANCEL_POLL_SECONDS = 0.1
 OVERRIDE: ContextVar[tuple[str, str] | None] = ContextVar("ollama_settings", default=None)
 
 
@@ -182,6 +185,40 @@ def stream_chat(history, cancelled):
     }
     if cancelled():
         return
+
+    # Ollama stays silent while it loads a model, so a blocking read cannot notice
+    # cancellation. Read on a worker and poll here instead.
+    finished = object()
+    items = Queue()
+    abandoned = threading.Event()
+
+    def read():
+        outcome = finished
+        try:
+            for content in read_chat_stream(payload, abandoned.is_set):
+                items.put(content)
+        except Exception as exc:  # Re-raised on the consuming thread.
+            outcome = exc
+        items.put(outcome)
+
+    threading.Thread(target=copy_context().run, args=(read,), name="jarvis-chat-stream", daemon=True).start()
+    try:
+        while not cancelled():
+            try:
+                item = items.get(timeout=CANCEL_POLL_SECONDS)
+            except Empty:
+                continue
+            if item is finished:
+                return
+            if isinstance(item, Exception):
+                raise item
+            yield item
+    finally:
+        abandoned.set()
+
+
+def read_chat_stream(payload, cancelled):
+    """Read one Ollama response, closing it at the next line after cancellation."""
     received = 0
     with ollama_response("/api/chat", timeout=120, payload=payload) as response:
         while not cancelled():
