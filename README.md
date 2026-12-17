@@ -56,7 +56,7 @@ Set `OLLAMA_BASE_URL=http://127.0.0.1:11436` in the project's `.env` and restart
 | `forget 1` | `xóa ghi nhớ 1` |
 | `chat Explain Rust` | `chat Giải thích Rust` |
 
-Use `help` for commands and `exit` to quit. Plain messages go to Ollama. Browser search sends the query to Google through your default browser. File tools list, find and read UTF-8 files up to 64 KiB. The CLI asks for confirmation with the memory ID and content before it deletes a memory.
+Use `help` for commands and `exit` to quit. Plain messages go to Ollama. So do `open` or `mở` sentences of several words that do not name an allowed app, and `remember` or `ghi nhớ` messages ending in a question mark. Use `chat` to force a message to Ollama. Browser search sends the query to Google through your default browser. File tools list, find and read UTF-8 files up to 64 KiB. The CLI asks for confirmation with the memory ID and content before it deletes a memory.
 
 The last five successful chat turns are held in memory for the current session. Explicit memories are stored in the local `data/jarvis.sqlite3` database. Keep allowed folders narrow and avoid storing passwords in memories.
 
