@@ -21,12 +21,14 @@ from .computer_use import ComputerObserver, ObservationError, normalize_exclusio
 from .config import tools_enabled
 from .desktop_files import read_document
 from .memory_transfer import MAX_EXPORT_BYTES, validate_export
+from .recall import memory_context
 from .tools import open_app, system_info, web_search
 from .voice import Transcriber, VoiceError
 
 LOGGER = logging.getLogger(__name__)
 MAX_BODY = 96 * 1024
 MAX_VOICE_BODY = 2_050_000
+MAX_RECALL_ROWS = 1000
 MODES = {"hybrid", "tray", "overlay"}
 AVATARS = {"none", "2d", "3d"}
 WORKFLOW_TOOLS = ("system_info", "ollama_status", "memory_count")
@@ -116,7 +118,7 @@ class DesktopCore:
         try:
             self.assistant.history = self.history(HISTORY_LIMIT // 2)
             with self.provider():
-                answer = self.assistant.chat_text(prompt)
+                answer = self.assistant.chat_text(prompt, self.recall(prompt))
             with closing(self.connect()) as db, db:
                 db.execute("INSERT INTO turns(user, assistant) VALUES (?, ?)", (prompt, answer))
             return {"answer": answer}
@@ -134,7 +136,9 @@ class DesktopCore:
             self.active_stream = (identifier, stop)
         try:
             send("accepted", {})
-            history = [*self.history(HISTORY_LIMIT // 2 - 1), {"role": "user", "content": prompt}]
+            history = [
+                *self.recall(prompt), *self.history(HISTORY_LIMIT // 2 - 1), {"role": "user", "content": prompt},
+            ]
             deltas = []
             with self.provider():
                 for delta in llm.stream_chat(history, stop.is_set):
@@ -366,6 +370,16 @@ class DesktopCore:
             if self.active_editor_action:
                 self.active_editor_action.set()
         return {"cancellation_requested": True}
+
+    def recall(self, prompt):
+        """Give the local model saved memories, except in chat-only mode."""
+        if not tools_enabled():
+            return []
+        with closing(self.connect()) as db:
+            rows = db.execute(
+                "SELECT content, created_at FROM desktop_memories ORDER BY id DESC LIMIT ?", (MAX_RECALL_ROWS,)
+            ).fetchall()
+        return memory_context(rows[::-1], prompt)
 
     def memory_count(self):
         with closing(self.connect()) as db:

@@ -134,7 +134,7 @@ class Assistant:
         except (ValueError, OllamaError) as exc:
             return str(exc)
 
-    def chat_text(self, prompt: str) -> str:
+    def chat_text(self, prompt: str, context=()) -> str:
         """Send text to the model without interpreting it as a CLI command."""
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("Enter a chat message.")
@@ -142,6 +142,6 @@ class Assistant:
         if len(prompt) > MAX_CHAT_CHARS:
             raise ValueError(f"Chat messages must be at most {MAX_CHAT_CHARS:,} characters.")
         pending = [*self.history[-(HISTORY_LIMIT - 2):], {"role": "user", "content": prompt}]
-        answer = chat(pending)
+        answer = chat([*context, *pending])
         self.history = [*pending, {"role": "assistant", "content": answer}]
         return answer
