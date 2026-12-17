@@ -15,6 +15,7 @@ from jarvis.computer_use import ObservationError, Window
 from jarvis.desktop import DesktopCore, DesktopServer
 from jarvis.memory import Memory
 from jarvis.memory_transfer import export_memories
+from jarvis.recall import MAX_CONTEXT_CHARS, memory_context
 from jarvis.voice import Transcriber, VoiceError
 
 
@@ -249,6 +250,40 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual([event["sequence"] for event in events], [1, 2, 3, 4])
         self.assertEqual(events[-1]["answer"], "Xin chào")
         self.assertEqual(self.core.history()[-1]["content"], "Xin chào")
+
+    def test_chat_receives_saved_memories_without_storing_them_in_history(self):
+        first = self.call("/memories", {"content": "Mèo của tôi tên Miso"})[1]["data"]["id"]
+
+        def ask():
+            with patch("jarvis.desktop.llm.stream_chat", return_value=iter(("Miso",))) as stream:
+                list(self.open_stream("test-recall"))
+            return stream.call_args.args[0]
+
+        sent = ask()
+        self.assertEqual([item["role"] for item in sent], ["system", "user"])
+        self.assertIn("Miso", sent[0]["content"])
+        self.assertEqual([item["role"] for item in self.core.history()], ["user", "assistant"])
+        with patch("jarvis.assistant.chat", return_value="Miso") as chat:
+            self.assertEqual(self.call("/chat", {"text": "Mèo tôi tên gì?"})[0], 200)
+        self.assertIn("Miso", chat.call_args.args[0][0]["content"])
+        self.assertNotIn("system", [item["role"] for item in self.core.history()])
+        with patch.dict(os.environ, {"JARVIS_TOOLS_ENABLED": "false"}):
+            self.assertNotIn("system", [item["role"] for item in ask()])
+        token = self.call("/approvals/memory", {"id": first})[1]["data"]["token"]
+        self.call("/approvals/respond", {"token": token, "approved": True})
+        self.assertNotIn("system", [item["role"] for item in ask()])
+
+    def test_memory_context_is_bounded_and_prefers_related_notes(self):
+        self.assertEqual(memory_context([], "Xin chào"), [])
+        filler = [(f"Việc số {index} của tôi " + "x" * 80, "2026-12-01 00:00:00") for index in range(60)]
+        related = ("Mèo của tôi tên Miso", "2026-11-01 00:00:00")
+        (message,) = memory_context([related, *filler], "Con MÈO của tôi tên gì?")
+        self.assertIn("(2026-11-01) Mèo của tôi tên Miso", message["content"])
+        self.assertLess(len(message["content"]), MAX_CONTEXT_CHARS + 500)
+        self.assertEqual(memory_context([related, *filler], "weather"), [])
+        (message,) = memory_context([("a\nb " + "y" * 5000, "2026-12-01 00:00:00")], "hi")
+        self.assertIn("a b y", message["content"])
+        self.assertLess(len(message["content"]), 1000)
 
     def test_cancel_chat_prevents_partial_turn_from_being_persisted(self):
         release = threading.Event()
