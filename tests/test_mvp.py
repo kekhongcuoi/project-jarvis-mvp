@@ -3,6 +3,8 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -91,6 +93,18 @@ class OtherToolTests(unittest.TestCase):
             if os.name == "nt":
                 self.assertTrue(Path(command[0]).is_absolute())
 
+    def test_system_executable_falls_back_to_the_windows_folder(self):
+        windows = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        system = windows / "System32"
+        system.mkdir()
+        (system / "notepad.exe").touch()
+        (windows / "notepad.exe").touch()
+        (windows / "explorer.exe").touch()
+        with patch.dict(os.environ, {"SystemRoot": str(windows)}):
+            self.assertEqual(tools.system_executable("notepad.exe"), system / "notepad.exe")
+            self.assertEqual(tools.system_executable("explorer.exe"), windows / "explorer.exe")
+            self.assertEqual(tools.system_executable("missing.exe"), system / "missing.exe")
+
     @patch("jarvis.tools.webbrowser.open")
     def test_web_query_encoding_and_browser_failure(self, browser):
         browser.return_value = True
@@ -148,6 +162,21 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(self.assistant.handle("chat open notepad"), "open notepad")
         open_app.assert_not_called()
         self.assertEqual(self.memory.search(), [])
+
+    @patch("jarvis.assistant.chat", return_value="response")
+    @patch("jarvis.assistant.open_app", return_value="launched")
+    def test_sentences_starting_with_a_command_word_go_to_chat(self, open_app, chat):
+        for text in ("Open source là gì?", "mở bài cho bài văn tả mẹ", "Remember the Titans là phim gì?"):
+            with self.subTest(text=text):
+                self.assertEqual(self.assistant.handle(text), "response")
+                self.assertEqual(chat.call_args.args[0][-1]["content"], text)
+        open_app.assert_not_called()
+        self.assertEqual(self.memory.search(), [])
+        self.assertEqual(self.assistant.handle("mở notepad"), "launched")
+        self.assertEqual(self.assistant.handle("open chrome"), "launched")
+        self.assertEqual(self.assistant.handle("ghi nhớ Mèo của tôi tên Miso"), "Memory saved.")
+        with patch("jarvis.assistant.apps", return_value={"my editor": {}}):
+            self.assertEqual(self.assistant.handle("open My Editor"), "launched")
 
     @patch("jarvis.assistant.chat", return_value="response")
     @patch("jarvis.assistant.open_app")
@@ -254,6 +283,33 @@ class OllamaTests(unittest.TestCase):
         opener.open.side_effect = [io.BytesIO(tags), io.BytesIO(data)]
         self.assertEqual(list(llm.stream_chat([], lambda: False)), ["Hello ", "world"])
         self.assertTrue(json.loads(opener.open.call_args.args[0].data)["stream"])
+
+    @patch("jarvis.llm.check_model")
+    @patch("jarvis.llm.build_opener")
+    def test_stream_cancels_while_ollama_is_silent(self, build, _check):
+        release, cancelled = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def silent(*_args, **_kwargs):
+            release.wait(10)
+            return io.BytesIO(b"")
+
+        build.return_value.open.side_effect = silent
+        timer = threading.Timer(0.1, cancelled.set)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        started = time.monotonic()
+        self.assertEqual(list(llm.stream_chat([], cancelled.is_set)), [])
+        self.assertLess(time.monotonic() - started, 3)
+
+    @patch("jarvis.llm.check_model")
+    @patch("jarvis.llm.build_opener")
+    def test_stream_reports_worker_errors_and_keeps_provider_settings(self, build, _check):
+        build.return_value.open.side_effect = URLError("offline")
+        with llm.configured_provider("http://127.0.0.1:11436", "m"), self.assertRaises(llm.OllamaError) as caught:
+            list(llm.stream_chat([], lambda: False))
+        self.assertEqual(caught.exception.code, llm.OllamaErrorCode.UNREACHABLE)
+        self.assertIn("11436", str(caught.exception))
 
     @patch("jarvis.llm.build_opener")
     def test_response_is_bounded(self, build):
