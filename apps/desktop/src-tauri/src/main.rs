@@ -342,6 +342,12 @@ fn tray_image() -> Image<'static> {
 
 fn main() {
     let app = tauri::Builder::default()
+        // Register first so a second launch exits before it starts another backend.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !args.iter().any(|value| value == "--tray") {
+                open_chat(app);
+            }
+        }))
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec!["--tray"]),
